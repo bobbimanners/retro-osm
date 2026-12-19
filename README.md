@@ -1,0 +1,223 @@
+# RetroMap 0.3
+
+A proof-of-principle cartographic compiler and retro map viewer. The Python
+server takes geographic OSM data and emits a screen-space binary display list.
+The ANSI C client is plain Xlib over POSIX TCP sockets. No GTK, SDL, OpenGL,
+HTTP or JSON. All projection, clipping, feature selection and label placement
+are server-side.
+
+## Quick start (synthetic map)
+
+Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
+Client needs GCC, make, and Xlib development headers.
+
+On current Debian/Ubuntu:
+
+    sudo apt install build-essential libx11-dev osmium-tool
+    make
+    python3 mapserver.py --demo
+
+In another terminal:
+
+    ./retromap
+
+The synthetic map is centered at 43.75 N, 79.58 W, and is NOT actual Toronto
+data. No download is required. Keep the server running in its terminal.
+
+Arrow keys or H/J/K/L pan; +/- zoom by a factor of two; mouse wheel zooms;
+left click recenters; left drag pans on release; T toggles rotated versus
+horizontal street labels; R reloads; Q/Escape quits.
+
+### Client-side feature filtering
+
+All classes are initially visible. Toggle them with the number keys:
+
+| Key | Feature class |
+|---|---|
+| 1 | Parks/grass/forest |
+| 2 | Waterways and water outlines |
+| 3 | Footpaths, cycleways and tracks |
+| 4 | Railways |
+| 5 | Local/residential roads |
+| 6 | Tertiary roads |
+| 7 | Primary/secondary roads |
+| 8 | Motorways/trunk roads |
+| 9 | Other service roads (including driveways) |
+| 0 | Explicitly tagged parking aisles |
+| B | All labels |
+| A | Restore every class and labels |
+| Space | Redraw for benchmarking |
+
+These controls repaint the already received display list without sending a map
+request. Hidden class labels are also skipped on protocol v3. The footer and
+terminal show wall-clock milliseconds for clearing, decoding, painting and
+copying the map, including XSync completion but excluding network time or server
+compilation; visible/total line, vertex and label counts are displayed. Press
+Space several times to compare timings. Server LOD still determines which
+features exist in the payload (paths require <7 ground metres per pixel).
+T switches between angled and flat label layouts with a new server request.
+
+Use --hide 230b to start with water, paths, parking and labels hidden.
+In --dump mode, the client prints counts by feature class as well.
+
+Resizing the window requests a new viewport. The bottom line shows lat/lon,
+horizontal ground width and received byte count.
+
+## Real Ontario OSM data
+
+With your Geofabrik Ontario PBF and the osmium CLI, start with a GTA extract
+rather than loading all of Ontario into the Python process.
+
+    osmium extract -b -80.0,43.4,-79.0,44.1 \
+        --strategy complete_ways ontario-latest.osm.pbf -o gta.osm.pbf
+
+Optional: retain only relevant tags (referenced nodes are retained by default).
+
+    osmium tags-filter gta.osm.pbf w/highway w/railway w/waterway \
+        w/natural=water w/leisure=park w/landuse -o gta-map.osm.pbf
+
+Then run:
+
+    python3 mapserver.py gta-map.osm.pbf
+
+Or use gta.osm.pbf if you skipped filtering. The server invokes
+`osmium cat INPUT -f osm` to stream XML from PBF. It can instead read
+uncompressed, node-first OSM XML directly:
+
+    osmium cat gta.osm.pbf -o gta.osm
+    python3 mapserver.py gta.osm
+
+The importer stores the nodes temporarily, resolves way coordinates, filters
+by tag, and builds an in-memory SQLite R-tree of feature bounding boxes.
+The node table is discarded after import. Subsequent requests don't scan the
+PBF. Import progress is displayed every few seconds. Startup time and peak RAM depend on extract size; the full Ontario file
+is not the recommended v0.3 input. There is no persistent index yet.
+
+For remote access on a trusted LAN, bind the server to a LAN IP or all
+interfaces and specify that IP on the client:
+
+    python3 mapserver.py gta-map.osm.pbf --bind 0.0.0.0 --port 8765
+    ./retromap -h 192.168.2.10 -p 8765 -c 43.75 -79.58 -s 6000
+
+Replace the example IP with your server's actual IP. The protocol is plaintext,
+unauthenticated, and the server handles requests sequentially. Do not expose
+this development service to the public Internet.
+
+Other client options:
+
+    -c LAT LON    Center in decimal degrees
+    -s METRES     Initial horizontal map width (ground metres at center)
+    -g W H        Initial map dimensions in pixels (footer is extra)
+    --dump        Request and validate the display list, print its statistics
+    --flat        Request horizontal labels (v3)
+    --legacy      Use the older v2 protocol (or v1 together with --flat)
+    --hide KEYS   Hide the listed classes (0-9) and optionally b for labels
+    --selftest    Run the monochrome mask rotation unit test and exit
+    --hgr         Request a 280x192 HGR-profile map and print statistics
+
+Use the v0.3 server for feature filtering including service/parking and their
+labels. Older clients can still connect using the original X11, X11R, SHR
+and HGR profiles. The v0.3 client can connect to a v0.2 server with --legacy
+(or a v0.1 server with --legacy --flat); legacy labels cannot be hidden by
+individual road class because they carry no style ID.
+
+On older Linux installations, use the system XFree86 headers/libraries:
+
+    make X11INC=-I/usr/X11R6/include X11LIB='-L/usr/X11R6/lib -lX11'
+
+The C code avoids external dependencies other than libc, libm and Xlib.
+It is written in C89 style with POSIX sockets and snprintf. A real
+Slackware 8.1 build has not been tested.
+
+## Protocol
+
+One request per TCP connection. An ASCII, newline-terminated request:
+
+    MAP 43.75000000 -79.58000000 6000 800 578 X11
+
+Fields: command, center latitude, center longitude, ground width in metres
+at the center, viewport width, viewport height, and profile (X11, X11R, X11F, X11FL, HGR, SHR). The client defaults to X11F.
+No footer pixels are included in the viewport. Y increases down.
+
+Server response: ASCII line `OK V N\n`, followed by exactly N bytes of binary
+data; or `ERR description\n`. Version V is 3 for X11F and X11FL, 2 for X11R, 1 otherwise.
+Then connection closes. The original X11/HGR/SHR protocols are unchanged.
+All multibyte fields are unsigned, little-endian.
+
+| Opcode | Operands | Meaning |
+|---|---|---|
+| 0 | none | END (must be final byte) |
+| 1 | style:u8, count:u8, count × (x:u16,y:u16) | POLYLINE (count 2–255) |
+| 2 | x:u16, y:u16, length:u8, length bytes ASCII | TEXT (baseline coordinates) |
+| 3 | x:u16, y:u16, angle:u8, length:u8, length bytes ASCII | ROTEXT (center anchor, v2) |
+| 4 | style:u8, x:u16, y:u16, angle:u8, length:u8, length bytes ASCII | STYLED_TEXT (v3) |
+
+Style IDs: 1 park, 2 water, 3 path, 4 railway, 5 local road,
+6 tertiary road, 7 primary/secondary road, 8 motorway/trunk.
+Version 3 adds 9 service roads, 10 parking aisles (highway=service +
+service=parking_aisle). They render below local roads and are lower priority.
+Version 1/2 clients receive these as style 5 for compatibility.
+X11FL uses opcode 4 with zero angle and appropriate placement.
+ROTEXT angle is clockwise in screen space, with 256 units per revolution
+(0=right, 64=down, 192=up). It costs one extra byte per label. The server
+chooses an upright angle and offsets the text to one side of a sufficiently
+long visible road segment. Conservative bounding boxes avoid overlap.
+
+Style numbers are semantic: the renderer chooses colors, line widths, etc.
+Records are emitted in drawing order, minor features first, labels last.
+
+Each coordinate is clipped inside the requested viewport. HGR uses
+exactly the same format and a maximum 8192-byte payload, including END.
+X11 and SHR use a maximum 4 MiB payload. The server drops lower priority
+features when necessary, filters based on metres per pixel, and removes
+duplicate and exactly collinear screen-space vertices. Text is converted
+to ASCII and limited to 63 bytes. Basic label collision avoidance is
+server-side. The X11 implementation uses XDrawLines and XDrawImageString
+into a backing pixmap. For rotated labels it draws the core X font into a
+1-bit pixmap, retrieves it with XGetImage, rotates it with inverse-mapped
+fixed-point arithmetic, and uses XCreateBitmapFromData and a GC clip mask
+to draw only the glyph pixels. Horizontal labels in X11R bypass the bitmap
+round trip. A 6502 implementation could decode commands
+directly from a TCP stream and implement its own HGR line styles.
+
+## Testing
+
+    make test
+
+This builds `mapdump` using only libc/libm and runs Python tests for XML
+import, clipping (including roads with endpoints outside the view), basic
+LOD, HGR budget, TCP framing, malformed input handling and the actual
+compiled C decoder.
+
+Manual smoke test without X or OSM:
+
+    python3 mapserver.py --demo
+    ./mapdump
+    ./mapdump --hgr
+
+Test results at delivery: all six tests passed, including v1/v2/v3 decoding,
+service/parking classification, client-side filtering of styled labels and
+geometry, server-side angle generation and bitmap rotation at 0, 45, 90, 180
+and 270 degrees. C headless code also compiled
+with GCC -std=c89 -pedantic. The build environment lacks X11 development headers
+and osmium, so graphical compilation/runtime and PBF ingestion remain to be
+tested on your machine; the XML importer and network path were exercised.
+
+## Deliberate limitations of version 0.3
+
+- Ways only; no relations/multipolygons, polygons with holes, filled areas,
+  buildings, or point features. Parks and water areas are outlines.
+- Simple screen-space feature filtering and exact-collinear simplification,
+  not full Douglas–Peucker or topology preservation.
+- Simple straight-segment labels with optional rotation; no curved text or Unicode.
+- For rotated X11 labels each nonzero angle causes an XGetImage round trip.
+  This has not been benchmarked on a 486; glyph-mask caching could improve it.
+- Map refresh is synchronous; no real-time drag animation or caching.
+- Local/regional Web Mercator maps; no antimeridian wrapping or polar maps.
+- No geocoding/routing yet. Nothing is fetched from public tile servers.
+- There is no Apple II client yet; HGR is a real server output profile
+  intended to keep future implementation simple.
+
+OSM data are (c) OpenStreetMap contributors, available under ODbL.
+See https://www.openstreetmap.org/copyright. The example synthetic data
+are not from OSM.

@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""RetroMap v0.3: compile OSM ways into a compact screen-space display list."""
+import argparse
+import math
+import re
+import socketserver
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+R = 6378137.0
+MAX_LAT = 85.05112878
+END, POLYLINE, TEXT, ROTEXT, STYLED_TEXT = 0, 1, 2, 3, 4
+# Style IDs (in draw order). Stroke widths/colors belong to the renderer.
+PARK, WATER, PATH, RAIL, LOCAL, SECONDARY, MAIN, MOTORWAY, SERVICE, PARKING = range(1, 11)
+# This governs layering and budget priority independently of wire style IDs.
+PRIORITY = {k:i for i,k in enumerate((PARK,WATER,PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY))}
+FILTER_PROFILES = ("X11F", "X11FL")
+NAMES = ("park", "water", "path", "rail", "local", "secondary", "main", "motorway", "service", "parking")
+MAX_PAYLOAD = 4 * 1024 * 1024
+
+
+def project(lat, lon):
+    lat = max(-MAX_LAT, min(MAX_LAT, lat))
+    return R * math.radians(lon), R * math.asinh(math.tan(math.radians(lat)))
+
+
+def style(tags):
+    h = tags.get("highway", "")
+    if tags.get("area") == "yes" and h:
+        return None
+    if h in ("motorway", "motorway_link", "trunk", "trunk_link"):
+        return MOTORWAY
+    if h in ("primary", "primary_link", "secondary", "secondary_link"):
+        return MAIN
+    if h in ("tertiary", "tertiary_link"):
+        return SECONDARY
+    if h == "service":
+        return PARKING if tags.get("service") == "parking_aisle" else SERVICE
+    if h in ("residential", "unclassified", "living_street", "road"):
+        return LOCAL
+    if h in ("footway", "cycleway", "path", "track", "pedestrian", "steps", "bridleway"):
+        return PATH
+    if tags.get("railway") in ("rail", "light_rail", "tram", "subway"):
+        return RAIL
+    if tags.get("waterway") in ("river", "stream", "canal", "drain") or tags.get("natural") == "water":
+        return WATER
+    if tags.get("leisure") == "park" or tags.get("landuse") in ("forest", "grass", "recreation_ground"):
+        return PARK
+    return None
+
+
+class Map:
+    def __init__(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
+        self.features = []
+
+    def add(self, kind, name, points):
+        if len(points) < 2:
+            return
+        xs, ys = zip(*points)
+        i = len(self.features)
+        self.features.append((kind, name, points))
+        self.db.execute("INSERT INTO bounds VALUES(?,?,?,?,?)", (i,min(xs),max(xs),min(ys),max(ys)))
+
+    def query(self, x0, y0, x1, y1):
+        rows = self.db.execute(
+            "SELECT id FROM bounds WHERE maxx>=? AND minx<=? AND maxy>=? AND miny<=?",
+            (x0,x1,y0,y1))
+        return (self.features[i] for (i,) in rows)
+
+
+def load_xml(stream, data):
+    nodes = {}
+    missing = 0
+    started = last = time.monotonic()
+    ways = objects = 0
+    print("Importing nodes and ways...", flush=True)
+    events = ET.iterparse(stream, events=("start", "end"))
+    event, root = next(events)
+    depth = 1
+    for event, elem in events:
+        if event == "start":
+            depth += 1
+            continue
+        if depth == 2:
+            objects += 1
+            if objects % 8192 == 0 and time.monotonic()-last >= 2:
+                last=time.monotonic()
+                print(f"  {len(nodes):,} nodes, {ways:,} ways, {len(data.features):,} features ({last-started:.0f}s)", flush=True)
+            if elem.tag == "node":
+                nodes[int(elem.attrib["id"])] = project(float(elem.attrib["lat"]), float(elem.attrib["lon"]))
+            elif elem.tag == "way":
+                ways += 1
+                tags = {t.attrib["k"]: t.attrib["v"] for t in elem.findall("tag")}
+                kind = style(tags)
+                if kind is not None:
+                    refs = [int(n.attrib["ref"]) for n in elem.findall("nd")]
+                    # Break at absent nodes rather than joining unrelated segments.
+                    points = []
+                    for ref in refs:
+                        p = nodes.get(ref)
+                        if p is None:
+                            missing += 1
+                            data.add(kind, tags.get("name", ""), points)
+                            points = []
+                        else:
+                            points.append(p)
+                    data.add(kind, tags.get("name", ""), points)
+            root.clear()
+        depth -= 1
+    data.db.commit()
+    print("Loaded {:,} nodes, {:,} features; {:,} missing references".format(len(nodes),len(data.features),missing), flush=True)
+    if missing:
+        print("Warning: incomplete or non-node-first OSM input; some ways omitted.", file=sys.stderr)
+
+
+def load(path):
+    data = Map()
+    if path.endswith(".pbf"):
+        # Stream XML from the osmium CLI rather than depending on a Python GIS stack.
+        proc = subprocess.Popen(["osmium", "cat", path, "-f", "osm"], stdout=subprocess.PIPE)
+        try:
+            load_xml(proc.stdout, data)
+        finally:
+            proc.stdout.close()
+            rc = proc.wait()
+        if rc:
+            raise RuntimeError("osmium cat exited with status {}".format(rc))
+    else:
+        with open(path, "rb") as f:
+            load_xml(f, data)
+    return data
+
+
+def demo():
+    data = Map()
+    cx, cy = project(43.75, -79.58)
+    def add(k, name, p):
+        data.add(k,name,[(cx+x,cy+y) for x,y in p])
+    add(PARK, "Demo Park", [(-1600,-1100),(-400,-1100),(-400,100),(-1600,100),(-1600,-1100)])
+    add(WATER, "Demo Creek", [(-7000,2000),(-3000,1000),(-1600,-300),(-600,-800),(400,-2000),(700,-7000)])
+    add(MOTORWAY, "Demo Expressway", [(-8000,-2300),(0,-1700),(8000,-2200)])
+    for i in range(-4,5):
+        add(MAIN if i==0 else LOCAL, "Demo Avenue {}".format(i+5), [(-3500,i*550),(3500,i*550)])
+        add(SECONDARY if i==0 else LOCAL, "Demo Street {}".format(i+5), [(i*650,-2800),(i*650,2800)])
+    add(MAIN, "Diagonal Avenue", [(-3600,-2800),(3600,2800)])
+    add(SERVICE, "Demo Access Road", [(700,850),(1400,850),(1400,2100)])
+    for x in range(800,1400,90):
+        add(PARKING, "", [(x,850),(x,1400)])
+    add(PATH, "Demo Footpath", [(-900,-800),(-400,-100),(-100,250)])
+    add(RAIL, "Demo Railway", [(-7000,-5000),(-2400,-1000),(0,650),(2700,2400),(7000,6500)])
+    data.db.commit()
+    return data
+
+
+def clip(a, b, w, h):
+    """Liang-Barsky clipping in screen space, including segments crossing the entire view."""
+    x,y = a
+    dx,dy = b[0]-x,b[1]-y
+    lo,hi = 0.0,1.0
+    for p,q in ((-dx,x),(dx,w-1-x),(-dy,y),(dy,h-1-y)):
+        if p == 0:
+            if q < 0:
+                return None
+        else:
+            t = q/p
+            if p < 0:
+                lo = max(lo,t)
+            else:
+                hi = min(hi,t)
+            if lo > hi:
+                return None
+    def quant(t):
+        return (max(0,min(w-1,round(x+t*dx))),max(0,min(h-1,round(y+t*dy))))
+    return quant(lo),quant(hi)
+
+
+def paths(points, w, h):
+    run = []
+    for a,b in zip(points,points[1:]):
+        segment = clip(a,b,w,h)
+        if segment is None:
+            if len(run)>1:
+                yield run
+            run=[]
+            continue
+        a,b = segment
+        if run and run[-1] != a:
+            if len(run)>1:
+                yield run
+            run=[]
+        if not run:
+            run=[a]
+        if b!=run[-1]:
+            # Drop exactly collinear intermediate points, but not reversals.
+            if len(run)>1:
+                u,v=run[-2],run[-1]
+                dx,dy=v[0]-u[0],v[1]-u[1]
+                ex,ey=b[0]-v[0],b[1]-v[1]
+                if dx*ey==dy*ex and dx*ex+dy*ey>0:
+                    run.pop()
+            run.append(b)
+    if len(run)>1:
+        yield run
+
+
+def compile_map(data, lat, lon, span, w, h, profile):
+    cx,cy = project(lat,lon)
+    # span is horizontal ground metres at latitude of map center.
+    scale = span / math.cos(math.radians(lat)) / w
+    x0,y1 = cx-scale*w/2,cy+scale*h/2
+    x1,y0 = x0+scale*w,y1-scale*h
+    # Rough screen-scale level of detail; tune with actual cartography later.
+    mpp = span/w
+    allowed = {MOTORWAY, MAIN, WATER}
+    if mpp < 100: allowed.update((SECONDARY, RAIL))
+    if mpp < 30: allowed.update((LOCAL, PARK, SERVICE, PARKING))
+    if mpp < 7: allowed.add(PATH)
+    if profile == "HGR" and mpp >= 3: allowed.discard(PATH)
+    extended = profile in FILTER_PROFILES
+    def wire_style(kind):
+        return LOCAL if not extended and kind in (SERVICE,PARKING) else kind
+    groups = []
+    for kind,name,geometry in data.query(x0,y0,x1,y1):
+        if kind not in allowed:
+            continue
+        screen = [((x-x0)/scale,(y1-y)/scale) for x,y in geometry]
+        for pts in paths(screen,w,h):
+            # Sample very long polylines in bounded chunks, retaining endpoints.
+            for start in range(0,len(pts)-1,254):
+                part=pts[start:start+255]
+                length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(part,part[1:]))
+                groups.append((kind,name,part,length))
+    # Prefer major features when the display list budget is exceeded.
+    budget = 8192 if profile == "HGR" else MAX_PAYLOAD
+    selected=[]
+    used=1
+    for g in sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3])):
+        size=3+4*len(g[2])
+        if used+size<=budget:
+            selected.append(g)
+            used+=size
+    out=bytearray()
+    for kind,name,pts,length in sorted(selected,key=lambda g:PRIORITY[g[0]]):
+        out.extend((POLYLINE,wire_style(kind),len(pts)))
+        for x,y in pts:
+            out.extend(struct.pack("<HH",x,y))
+    # Simple label placement: one label per name, along a long visible segment.
+    boxes=[]
+    names=set()
+    max_labels=12 if profile=="HGR" else 100
+    charw, charh = (5,7) if profile=="HGR" else (7,13)
+    if mpp < 45:
+        for kind,name,pts,length in sorted(selected,key=lambda g:(-PRIORITY[g[0]],-g[3])):
+            if not name or name in names or kind < LOCAL or len(boxes)>=max_labels:
+                continue
+            raw=name.encode("ascii","replace")[:63]
+            tw=len(raw)*charw
+            if length<tw*0.65:
+                continue
+            a,b=max(zip(pts,pts[1:]),key=lambda ab: math.hypot(ab[1][0]-ab[0][0],ab[1][1]-ab[0][1]))
+            if profile in ("X11R","X11F","X11FL"):
+                # Keep text upright (left-to-right in screen coordinates).
+                dx,dy=b[0]-a[0],b[1]-a[1]
+                if dx<0 or (dx==0 and dy>0):
+                    dx,dy=-dx,-dy
+                if math.hypot(dx,dy)<tw:
+                    continue
+                angle=round(math.atan2(dy,dx)*256/(2*math.pi))%256 if profile!="X11FL" else 0
+                theta=angle*2*math.pi/256
+                c,s=math.cos(theta),math.sin(theta)
+                # Offset to the side of the road; anchor is the text center.
+                gap=charh/2+5
+                x=round((a[0]+b[0])/2+s*gap)
+                y=round((a[1]+b[1])/2-c*gap)
+                bw=math.ceil(abs(c)*tw/2+abs(s)*charh/2)+3
+                bh=math.ceil(abs(s)*tw/2+abs(c)*charh/2)+3
+                box=(x-bw,y-bh,x+bw,y+bh)
+                record=None
+                if 0<=x<w and 0<=y<h:
+                    record=struct.pack("<BBHHBB",STYLED_TEXT,kind,x,y,angle,len(raw)) if extended else struct.pack("<BHHBB",ROTEXT,x,y,angle,len(raw))
+                if record is None:
+                    continue
+            else:
+                x=(a[0]+b[0])//2-tw//2
+                y=(a[1]+b[1])//2-4
+                box=(x-2,y-charh-2,x+tw+2,y+3)
+                if not (0<=x<w and 0<=y<h):
+                    continue
+                record=struct.pack("<BHHB",TEXT,x,y,len(raw))
+            if box[0]<0 or box[1]<0 or box[2]>=w or box[3]>=h:
+                continue
+            if any(box[0]<q[2] and box[2]>q[0] and box[1]<q[3] and box[3]>q[1] for q in boxes):
+                continue
+            if len(out)+len(record)+len(raw)+1>budget:
+                continue
+            out.extend(record)
+            out.extend(raw)
+            boxes.append(box)
+            names.add(name)
+    out.append(END)
+    return bytes(out)
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(15)
+        try:
+            line=self.rfile.readline(257)
+            if not line.endswith(b"\n") or len(line)>256:
+                raise ValueError("request too long or incomplete")
+            cmd,lat,lon,span,w,h,profile=line.decode("ascii").split()
+            lat,lon,span=float(lat),float(lon),float(span)
+            w,h=int(w),int(h)
+            if cmd!="MAP" or profile not in ("X11","X11R","HGR","SHR")+FILTER_PROFILES:
+                raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR")
+            if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
+                raise ValueError("invalid viewport")
+            payload=compile_map(self.server.map,lat,lon,span,w,h,profile)
+            self.wfile.write(("OK %d %d\n"%(3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1),len(payload))).encode("ascii")+payload)
+            print("%s %.5f %.5f %.0fm %dx%d %s: %d bytes"%(self.client_address[0],lat,lon,span,w,h,profile,len(payload)),flush=True)
+        except (ValueError, UnicodeError) as e:
+            self.wfile.write(("ERR "+str(e)+"\n").encode("ascii","replace"))
+
+
+class Server(socketserver.TCPServer):
+    allow_reuse_address=True
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("file",nargs="?",help="node-first .osm XML or regional .osm.pbf (requires osmium CLI)")
+    p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
+    p.add_argument("--bind",default="127.0.0.1")
+    p.add_argument("--port",type=int,default=8765)
+    args=p.parse_args()
+    if bool(args.file)==args.demo:
+        p.error("supply either a map file or --demo")
+    data=demo() if args.demo else load(args.file)
+    with Server((args.bind,args.port),Handler) as server:
+        server.map=data
+        print("RetroMap listening on %s:%d"%(args.bind,args.port),flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__=="__main__":
+    main()

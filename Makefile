@@ -1,0 +1,19 @@
+CC = gcc
+CFLAGS = -O2 -Wall -Wextra
+X11INC =
+X11LIB = -lX11
+
+all: retromap
+
+retromap: mapclient.c
+	$(CC) $(CFLAGS) $(X11INC) -o $@ mapclient.c $(X11LIB) -lm
+
+# Build and exercise the network protocol without X11 headers/libraries.
+mapdump: mapclient.c
+	$(CC) $(CFLAGS) -DHEADLESS -o $@ mapclient.c -lm
+
+test: mapdump
+	python3 test_map.py
+
+clean:
+	rm -f retromap mapdump
