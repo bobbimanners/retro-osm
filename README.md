@@ -380,8 +380,6 @@ tested on your machine; the XML importer and network path were exercised.
 - Local/regional Web Mercator maps; no antimeridian wrapping or polar maps.
 - Optional forward and reverse online geocoding; no routing yet. Nothing is
   fetched from public tile servers.
-- There is no Apple II client yet; HGR is a real server output profile
-  intended to keep future implementation simple.
 
 OSM data are (c) OpenStreetMap contributors, available under ODbL.
 See https://www.openstreetmap.org/copyright. The example synthetic data
