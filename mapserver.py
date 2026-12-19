@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.6: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.7: compile OSM ways into a compact screen-space display list."""
 import argparse
 import hashlib
 import json
@@ -274,10 +274,13 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
     scale = span / math.cos(math.radians(lat)) / w
-    x0,y1 = cx-scale*w/2,cy+scale*h/2
-    x1,y0 = x0+scale*w,y1-scale*h
+    retro=profile in ("HGR","DHGR")
+    # DHGR pixels are approximately half as wide as they are tall.
+    yscale=scale*2 if profile=="DHGR" else scale
+    x0,y1 = cx-scale*w/2,cy+yscale*h/2
+    x1,y0 = x0+scale*w,y1-yscale*h
     # Rough screen-scale level of detail; tune with actual cartography later.
-    mpp = span/w
+    mpp = span/w*(2 if profile=="DHGR" else 1)
     allowed = {MOTORWAY}
     if mpp < 300: allowed.add(MAIN)
     if mpp < 100: allowed.update((SECONDARY, RAIL))
@@ -288,7 +291,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     if mpp < 12: allowed.add(SERVICE)
     if mpp < 5: allowed.add(PARKING)
     if mpp < 7: allowed.add(PATH)
-    if profile == "HGR" and mpp >= 3: allowed.discard(PATH)
+    if retro and mpp >= 3: allowed.discard(PATH)
     extended = profile in FILTER_PROFILES
     def wire_style(kind):
         if kind in WATER_KINDS: return WATER
@@ -304,7 +307,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
             # area and effective width on screen. A long narrow strip is not a lake.
             if area<16*scale*scale or area<1.5*extent*scale:
                 continue
-        screen = [((x-x0)/scale,(y1-y)/scale) for x,y in geometry]
+        screen = [((x-x0)/scale,(y1-y)/yscale) for x,y in geometry]
         for pts in paths(screen,w,h):
             if kind in WATER_KINDS and mpp>=12:
                 pts=simplify_screen(pts,0.9)
@@ -317,7 +320,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
                     continue
                 groups.append((kind,name,part,length))
     # Prefer major features when the display list budget is exceeded.
-    budget = 8192 if profile == "HGR" else MAX_PAYLOAD
+    budget = 8192 if retro else MAX_PAYLOAD
     selected=[]
     used=1
     for index,g in enumerate(sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3]))):
@@ -337,13 +340,13 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     # Simple label placement: one label per name, along a long visible segment.
     boxes=[]
     names=set()
-    max_labels=12 if profile=="HGR" else 100
-    charw, charh = (5,7) if profile=="HGR" else (7,13)
+    max_labels=20 if profile=="DHGR" else (12 if retro else 100)
+    charw, charh = (12,8) if profile=="DHGR" else ((5,7) if retro else (7,13))
     if mpp < 45:
         for kind,name,pts,length in sorted(selected,key=lambda g:(-PRIORITY[g[0]],-g[3])):
             if not name or name in names or kind in WATER_KINDS or kind < LOCAL or len(boxes)>=max_labels:
                 continue
-            raw=name.encode("ascii","replace")[:63]
+            raw=name.encode("ascii","replace")[:(36 if profile=="DHGR" else 63)]
             tw=len(raw)*charw
             if length<tw*0.65:
                 continue
@@ -405,7 +408,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.6 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.7 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -488,6 +491,29 @@ class Geocoder:
         return self.fetch(["reverse",self.reverse_url,a,b],self.reverse_url,params,convert)
 
 
+def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None):
+    """Server-side viewport arithmetic for clients without floating point.
+    dx/dy count quarter screen widths/heights; positive dy is north.
+    """
+    if not (-85051128<=lat_e6<=85051128 and -180000000<=lon_e6<=180000000
+            and 10<=span<=10000000 and -4<=dx<=4 and -4<=dy<=4 and zoom in (-1,0,1)):
+        raise ValueError("invalid A2MAP viewport")
+    lat,lon=lat_e6/1e6,lon_e6/1e6
+    cx,cy=project(lat,lon)
+    projected=span/math.cos(math.radians(lat))
+    cx+=projected*dx/4
+    cy+=projected*184*2/560*dy/4
+    # Clamp to the Web Mercator domain before converting back to degrees.
+    cy=max(-math.pi*R,min(math.pi*R,cy))
+    lat=math.degrees(math.atan(math.sinh(cy/R)))
+    lon=(math.degrees(cx/R)+180)%360-180
+    lat_e6=max(-85051128,min(85051128,round(lat*1e6)))
+    lon_e6=round(lon*1e6)
+    span=max(10,min(10000000,span//2 if zoom==1 else (span*2 if zoom==-1 else span)))
+    payload=compile_map(data,lat_e6/1e6,lon_e6/1e6,span,560,184,"DHGR",cancelled)
+    return lat_e6,lon_e6,span,payload
+
+
 class Handler(socketserver.StreamRequestHandler):
     def disconnected(self):
         # A cancelled TCP client shuts down the socket; abandon obsolete work.
@@ -503,6 +529,13 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"A2MAP "):
+                args=line.decode("ascii").split()
+                if len(args)!=7: raise ValueError("A2MAP lat_e6 lon_e6 span dx dy zoom")
+                a,b,span,payload=a2_view(self.server.map,*map(int,args[1:]),cancelled=self.disconnected)
+                if payload is not None:
+                    self.wfile.write(("A2OK %d %d %d %d\n"%(a,b,span,len(payload))).encode("ascii")+payload)
+                return
             if line.startswith(b"REVERSE "):
                 if self.server.geocoder is None:
                     raise ValueError("Search disabled on server; configure --nominatim-url")
@@ -522,8 +555,8 @@ class Handler(socketserver.StreamRequestHandler):
             cmd,lat,lon,span,w,h,profile=line.decode("ascii").split()
             lat,lon,span=float(lat),float(lon),float(span)
             w,h=int(w),int(h)
-            if cmd!="MAP" or profile not in ("X11","X11R","HGR","SHR")+FILTER_PROFILES:
-                raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR")
+            if cmd!="MAP" or profile not in ("X11","X11R","HGR","SHR","DHGR")+FILTER_PROFILES:
+                raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR|DHGR")
             if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
                 raise ValueError("invalid viewport")
             payload=compile_map(self.server.map,lat,lon,span,w,h,profile,self.disconnected)
@@ -563,7 +596,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.6 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.7 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

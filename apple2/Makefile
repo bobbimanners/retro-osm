@@ -1,0 +1,16 @@
+MOS_CC = mos-apple2-clang
+HOSTCC = cc
+CFLAGS = -Oz -flto -Wall -Wextra
+LDFLAGS = -Wl,-Map,retromap.map,-T,dhgr.ld
+all: RETROMAP.SYSTEM
+
+RETROMAP.SYSTEM: retromap.c w5100.c mapcore.c auxcopy.s config.h w5100.h mapcore.h dhgr.ld
+	$(MOS_CC) $(CFLAGS) $(LDFLAGS) -o $@ retromap.c w5100.c mapcore.c auxcopy.s
+	@echo 'Verify screens symbol is at 0x4000 (program refuses graphics otherwise).'
+
+coretest: coretest.c mapcore.c mapcore.h
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ coretest.c mapcore.c
+test: coretest
+	./coretest
+clean:
+	rm -f RETROMAP.SYSTEM RETROMAP.SYSTEM.elf retromap.map coretest

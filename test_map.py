@@ -214,7 +214,7 @@ class TestMap(unittest.TestCase):
                 self.assertEqual(result,subprocess.check_output(cmd+["test cafe"],text=True))
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.6",seen[0][2])
+                self.assertIn("RetroMap/0.7",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 self.assertGreaterEqual(seen[1][0]-seen[0][0],1.0)
                 failure=subprocess.run(cmd+["Failure"],capture_output=True,text=True)
@@ -285,6 +285,22 @@ class TestMap(unittest.TestCase):
                     self.assertEqual(head[:2],[b"OK",b"2"])
                     self.assertTrue(any(r[0]=="rotated" for r in parse(f.read(int(head[2])),800,578)))
                     f.close()
+                for dx,dy,zoom in [(0,0,0),(1,1,1),(-1,-1,-1)]:
+                    with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
+                        s.sendall(("A2MAP 43750000 -79580000 1000 %d %d %d\n"%(dx,dy,zoom)).encode())
+                        with s.makefile("rb") as f:
+                            head=f.readline().split()
+                            self.assertEqual(head[0],b"A2OK")
+                            a,b,span,n=map(int,head[1:])
+                            self.assertEqual(span,{0:1000,1:500,-1:2000}[zoom])
+                            self.assertEqual((a>43750000)-(a<43750000),dy)
+                            self.assertEqual((b>-79580000)-(b<-79580000),dx)
+                            self.assertTrue(0<n<=8192)
+                            rows=parse(f.read(n),560,184)
+                            self.assertTrue(all(r[0]=="text" or isinstance(r[0],int) and r[0]<=8 for r in rows))
+                with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
+                    s.sendall(b"A2MAP 43750000 -79580000 1000 5 0 0\n")
+                    self.assertTrue(s.recv(256).startswith(b"ERR "))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
                     s.sendall(b"MAP nan -79.58 1000 800 578 X11\n")
                     self.assertTrue(s.recv(256).startswith(b"ERR "))

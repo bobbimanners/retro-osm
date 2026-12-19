@@ -14,6 +14,7 @@ mapdump: mapclient.c
 
 test: mapdump
 	python3 test_map.py
+	$(MAKE) -C apple2 test
 
 clean:
 	rm -f retromap mapdump

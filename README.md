@@ -1,4 +1,4 @@
-# RetroMap 0.6 (server; client unchanged from 0.5)
+# RetroMap 0.7 (Apple II client; X11 client unchanged from 0.5)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -6,14 +6,11 @@ The ANSI C client is plain Xlib over POSIX TCP sockets. No GTK, SDL, OpenGL,
 HTTP or JSON. All projection, clipping, feature selection and label placement
 are server-side.
 
-![retromap screenshot 1](Images/screenshot1.png)
-![retromap screenshot 2](Images/screenshot2.png)
-![retromap screenshot 3](Images/screenshot3.png)
-
 ## Quick start (synthetic map)
 
-Version 0.6 is a server-only update. Your existing v0.5 client works unchanged;
-restart with the new mapserver.py. The listening message includes version 0.6.
+Version 0.7 adds the experimental ProDOS Apple II client in [apple2/](apple2/README.md).
+Your existing v0.5 X11 client works unchanged; restart with the new mapserver.py.
+The listening message includes version 0.7.
 
 Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
 Client needs GCC, make, Xlib development headers with thread support, and POSIX pthreads.
@@ -351,7 +348,7 @@ with GCC -std=c89 -pedantic. The build environment lacks X11 development headers
 and osmium, so graphical compilation/runtime and PBF ingestion remain to be
 tested on your machine; the XML importer and network path were exercised.
 
-## Deliberate limitations of version 0.6
+## Deliberate limitations
 
 - Ways only; no relations/multipolygons, polygons with holes, filled areas,
   buildings, or point features. Parks and water areas are outlines.

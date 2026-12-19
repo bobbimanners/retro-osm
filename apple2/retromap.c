@@ -1,0 +1,218 @@
+/* RetroMap A2 v0.1. ProDOS 8, Enhanced //e, extended 80-col RAM.
+ * SDK's ProDOS SYS CRT handles startup/return. No floating point or malloc. */
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include "config.h"
+#include "w5100.h"
+#include "mapcore.h"
+#define IO(a) (*(volatile uint8_t *)(a))
+#define SW(a) (IO(a)=0)
+extern void copy_aux(void);
+static int32_t latitude=START_LAT,longitude=START_LON,span=START_SPAN;
+static uint16_t visible=0x01fe;
+static uint8_t labels=1;
+static uint8_t rx[256];
+static char header[128],command[100],status[64];
+static uint16_t rxpos,rxlen;
+static const char *map_error;
+static void text_mode(void)
+{
+    SW(0xc000); SW(0xc002); SW(0xc004); /* 80STORE/RAMRD/RAMWRT off */
+    SW(0xc00c); SW(0xc05f); SW(0xc054); SW(0xc051);
+}
+static void graphics_mode(void)
+{
+    SW(0xc000); SW(0xc002); SW(0xc004);
+    SW(0xc00d); SW(0xc055); SW(0xc057); SW(0xc05e); SW(0xc052); SW(0xc050);
+}
+static volatile uint8_t *textrow(uint8_t row)
+{
+    return (volatile uint8_t *)(uintptr_t)(0x0400u+((uint16_t)(row&7)<<7)+(uint16_t)(row>>3)*40);
+}
+static void textline(uint8_t row,const char *p)
+{
+    volatile uint8_t *out=textrow(row);
+    uint8_t i,c;
+    for(i=0;i<40;i++) {
+        c=*p?(uint8_t)*p++:' ';
+        if(c>='a' && c<='z') c-=32;
+        if(c<32 || c>126) c='?';
+        out[i]=c|0x80;
+    }
+}
+static void textclear(void)
+{
+    uint8_t i;
+    for(i=0;i<24;i++) textline(i,"");
+}
+static uint8_t key(void)
+{
+    uint8_t c;
+    do { c=IO(0xc000); } while(!(c&128));
+    (void)IO(0xc010);
+    c&=127;
+    return c>='a' && c<='z'?c-32:c;
+}
+int abort_requested(void)
+{
+    if(IO(0xc000)==0x9b) { (void)IO(0xc010); return 1; }
+    return 0;
+}
+static char *append(char *p,const char *s)
+{
+    while(*s) *p++=*s++;
+    *p=0; return p;
+}
+static char *number(char *p,int32_t v)
+{
+    static const uint32_t powers[]={1000000000UL,100000000UL,10000000UL,1000000UL,
+                                    100000UL,10000UL,1000UL,100UL,10UL,1UL};
+    uint32_t a;
+    uint8_t i,d,started=0;
+    if(v<0) { *p++='-'; a=0u-(uint32_t)v; } else a=(uint32_t)v;
+    for(i=0;i<10;i++) {
+        d=0;
+        while(a>=powers[i]) { a-=powers[i]; d++; }
+        if(d || started || i==9) { *p++=(char)('0'+d); started=1; }
+    }
+    *p=0; return p;
+}
+static int parse_number(const char **p,int32_t *out)
+{
+    const char *s=*p;
+    uint32_t n=0,limit=2147483647UL;
+    uint8_t neg=0,d;
+    while(*s==' ') ++s;
+    if(*s=='-') { neg=1; s++; }
+    if(*s<'0'||*s>'9') return 0;
+    while(*s>='0'&&*s<='9') {
+        d=(uint8_t)(*s++-'0');
+        if(n>limit/10 || (n==limit/10 && d>limit%10)) return 0;
+        n=n*10+d;
+    }
+    if(*s && *s!=' ') return 0;
+    *out=neg?-(int32_t)n:(int32_t)n;
+    *p=s; return 1;
+}
+int stream_get(void)
+{
+    if(rxpos==rxlen) {
+        rxlen=net_read(rx,sizeof rx); rxpos=0;
+        if(!rxlen) return -1;
+    }
+    return rx[rxpos++];
+}
+static int read_header(void)
+{
+    uint8_t i=0;
+    int c;
+    while((size_t)i+1<sizeof header) {
+        c=stream_get(); if(c<0) return 0;
+        if(c=='\n') { header[i]=0; return 1; }
+        if(c<32 || c>126) return 0;
+        header[i++]=(char)c;
+    }
+    header[i]=0; return 0;
+}
+static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t dy,int8_t zoom)
+{
+    int32_t a,b,s,n;
+    const char *p;
+    char *q=command;
+    map_error="INVALID SERVER REPLY";
+    q=append(q,"A2MAP "); q=number(q,latitude); *q++=' ';
+    q=number(q,longitude); *q++=' '; q=number(q,span); *q++=' ';
+    q=number(q,dx); *q++=' '; q=number(q,dy); *q++=' ';
+    q=number(q,zoom); q=append(q,"\n");
+    text_mode(); textclear();
+    textline(0,"RETROMAP A2 0.1 - UTHERNET II");
+    textline(2,"CONNECTING... ESC CANCELS");
+    if(!net_open()) { map_error=net_error; goto bad; }
+    textline(3,"REQUESTING MAP...");
+    if(!net_send((const uint8_t *)command,(uint16_t)(q-command))) { map_error=net_error; goto bad; }
+    rxpos=rxlen=0;
+    if(!read_header()) { map_error=net_error?net_error:"BAD HEADER"; goto bad; }
+    if(strncmp(header,"A2OK ",5)) { map_error=header; goto bad; }
+    p=header+5;
+    if(!parse_number(&p,&a)||!parse_number(&p,&b)||!parse_number(&p,&s)||!parse_number(&p,&n)
+       || *p || a<-85051128L || a>85051128L || b<-180000000L || b>180000000L
+       || s<10 || s>10000000L || n<1 || n>8192) goto bad;
+    textline(4,"DRAWING... ESC CANCELS");
+    gfx_clear();
+    if(!map_render((uint16_t)n,visible,labels)) { map_error="MAP CANCELLED OR TRUNCATED"; goto bad; }
+    net_close();
+    latitude=a; longitude=b; span=s;
+    q=append(status,"(C) OPENSTREETMAP CONTRIBUTORS "); q=number(q,span);
+    q=append(q,"M ?");
+    gfx_text(0,191,status);
+    textline(5,"COPYING AUX GRAPHICS...");
+    copy_aux();
+    graphics_mode();
+    return 1;
+bad:
+    net_close(); return 0;
+}
+static __attribute__((section(".hightext"),noinline)) void help(void)
+{
+    char *p=status;
+    text_mode(); textclear();
+    textline(0,"RETROMAP A2 0.1");
+    textline(2,"H/J/K/L OR ARROWS: PAN");
+    textline(3,"+/-: ZOOM    R: REFRESH    Q: QUIT");
+    textline(4,"1 PARK  2 WATER  3 PATH  4 RAIL");
+    textline(5,"5 LOCAL 6 TERTIARY 7 MAIN 8 MOTORWAY");
+    textline(6,"B: LABELS    A: ALL");
+    textline(7,"ESC DURING FETCH: CANCEL");
+    textline(8,"PRESS ANY KEY TO RETURN TO MAP");
+    p=append(p,"LAT E6 "); p=number(p,latitude); textline(10,status);
+    p=append(status,"LON E6 "); p=number(p,longitude); textline(11,status);
+    p=append(status,"WIDTH M "); p=number(p,span); textline(12,status);
+    textline(15,"(C) OPENSTREETMAP CONTRIBUTORS");
+    (void)key();
+}
+int main(void)
+{
+    uint8_t c,ok=0;
+    int8_t dx=0,dy=0,zoom=0;
+    text_mode(); textclear();
+    /* The linker must reserve exactly the main DHGR page, never overwrite
+     * program code, data or stack. Fail safely if the SDK layout differs. */
+    if((uintptr_t)screens!=0x4000u) {
+        textline(0,"DHGR PAGE NOT RESERVED AT $4000");
+        textline(2,"CHECK RETROMAP.MAP / LINKER LAYOUT");
+        textline(4,"PRESS ANY KEY TO RETURN");
+        (void)key(); return 1;
+    }
+    gfx_init();
+    textline(0,"INITIALIZING UTHERNET II...");
+    if(!net_init()) {
+        textline(2,net_error); textline(4,"PRESS ANY KEY TO RETURN");
+        (void)key(); return 1;
+    }
+    for(;;) {
+        ok=(uint8_t)fetch(dx,dy,zoom);
+        dx=dy=zoom=0;
+        if(!ok) {
+            text_mode(); textclear(); textline(0,"MAP REQUEST FAILED");
+            textline(2,map_error?map_error:"UNKNOWN ERROR");
+            textline(4,"R RETRY   Q QUIT   ? HELP");
+        }
+        for(;;) {
+            c=key();
+            if(c=='Q' || c==27) { text_mode(); textclear(); return 0; }
+            if(c=='?' || c=='T') { help(); if(ok) graphics_mode(); else { textclear(); textline(0,"R RETRY   Q QUIT"); } continue; }
+            if(c=='H'||c==8) dx=-1;
+            else if(c=='L'||c==21) dx=1;
+            else if(c=='K'||c==11) dy=1;
+            else if(c=='J'||c==10) dy=-1;
+            else if(c=='+'||c=='=') zoom=1;
+            else if(c=='-') zoom=-1;
+            else if(c>='1'&&c<='8') visible^=(uint16_t)(1u<<(c-'0'));
+            else if(c=='B') labels^=1;
+            else if(c=='A') { visible=0x01fe; labels=1; }
+            else if(c!='R'&&c!=' ') continue;
+            break;
+        }
+    }
+}
