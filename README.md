@@ -17,8 +17,8 @@ Components:
   <img src="Images/screenshot3.png" alt="X11 Screenshot 3" width="30%">
 </p>
 <p align="center">
-  <img src="Images/apple2_screenshot1.png" alt="Apple //e Screenshot 1" width="45%">
-  <img src="Images/apple2_screenshot2.png" alt="Apple //e Screenshot 2" width="45%">
+  <img src="Images/apple2_screenshot1.jpeg" alt="Apple //e Screenshot 1" width="45%">
+  <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
 </p>
 
 ## Quick start (synthetic map)
