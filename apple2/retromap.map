@@ -74,7 +74,7 @@
     2074     2074        0     1                 __after_main
     2077     2077        0     1         _fini = .
     2077     2077        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    2078     2078       32     1         /tmp/auxcopy-55a888.o:(.text)
+    2078     2078       32     1         /tmp/auxcopy-00ae58.o:(.text)
     2078     2078        0     1                 copy_aux
     20aa     20aa        6     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.text.__apple2_reset)
     20aa     20aa        0     1                 __apple2_reset
