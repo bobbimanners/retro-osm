@@ -1,10 +1,11 @@
-/* RetroMap 0.3 - ANSI C / POSIX sockets / Xlib. */
+/* RetroMap 0.5 - ANSI C / POSIX sockets / Xlib. */
 #define _POSIX_C_SOURCE 200112L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -12,6 +13,9 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #ifndef HEADLESS
+#include <pthread.h>
+#include <fcntl.h>
+#include <sys/select.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -21,7 +25,7 @@
 #define EARTH 6378137.0
 #define MAPMAX (4UL*1024*1024)
 #define MAXLAT 85.05112878
-#define FOOTER 52
+#define FOOTER 84
 #define ALL_STYLES 0x7feU
 #define SHOWN(k) (visible & (1U<<(k)))
 
@@ -35,11 +39,71 @@ static size_t payload_len;
 static unsigned long lines,vertices,labels,rotated;
 static int payload_version;
 static const char *profile="X11F";
+#define FINDMAX 5
+#define QUERYMAX 240
+struct result { double lat,lon,span; char name[241]; };
+static struct result results[FINDMAX];
+static int result_count;
 static unsigned int visible=ALL_STYLES;
 static int labels_on=1;
 static unsigned long shown_lines,shown_vertices,shown_labels;
 static unsigned long class_lines[11],class_vertices[11];
 static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking"};
+
+/* A single worker owns the network socket, decoder state and render target.
+ * The event thread owns the displayed frame and its own X GC. */
+#ifndef HEADLESS
+struct view {
+    double lat,lon,span;
+    int width,height;
+    const char *profile;
+    unsigned int visible;
+    int labels_on,marker_on;
+    double marker_lat,marker_lon;
+};
+enum { JOB_MAP=1, JOB_FIND, JOB_REVERSE };
+struct job {
+    struct view view;
+    unsigned long serial;
+    int kind,force;
+    double at_lat,at_lon;
+    char query[QUERYMAX+1];
+};
+static pthread_mutex_t work_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t work_cond=PTHREAD_COND_INITIALIZER;
+static unsigned long serial,worker_serial;
+static int stopping,pending,worker_fd=-1;
+static struct job queued;
+static int wakepipe[2];
+static int cancelled(void)
+{
+    int c;
+    pthread_mutex_lock(&work_lock);
+    c=worker_serial!=serial || stopping;
+    pthread_mutex_unlock(&work_lock);
+    return c;
+}
+static int register_socket(int fd)
+{
+    int ok;
+    pthread_mutex_lock(&work_lock);
+    ok=worker_serial==serial && !stopping;
+    if(ok) worker_fd=fd;
+    pthread_mutex_unlock(&work_lock);
+    return ok;
+}
+static void close_server(int fd)
+{
+    pthread_mutex_lock(&work_lock);
+    if(worker_fd==fd) worker_fd=-1;
+    pthread_mutex_unlock(&work_lock);
+    close(fd);
+}
+#else
+static int cancelled(void) { return 0; }
+static int register_socket(int fd) { (void)fd; return 1; }
+static void close_server(int fd) { close(fd); }
+#endif
 
 static int hide_keys(const char *keys)
 {
@@ -54,7 +118,7 @@ static int hide_keys(const char *keys)
 
 static void fail(const char *s)
 {
-    snprintf(error_text,sizeof error_text,"%s",s);
+    snprintf(error_text,sizeof error_text,"%.*s",(int)sizeof(error_text)-1,s);
 }
 static int send_all(int fd,const char *s,size_t n)
 {
@@ -152,12 +216,14 @@ static int decode(const unsigned char *p,size_t size,int paint)
 {
     size_t at=0;
     int op,n,style,i,x,y,angle;
+    unsigned int record=0;
     lines=vertices=labels=rotated=0;
     shown_lines=shown_vertices=shown_labels=0;
     memset(class_lines,0,sizeof class_lines);
     memset(class_vertices,0,sizeof class_vertices);
     while(at<size) {
         op=p[at++];
+        if(((record++ & 15U)==0 || op!=1) && cancelled()) return 0;
         if(op==0) return at==size;
         if(op==1) {
             if(size-at<2) return 0;
@@ -209,39 +275,110 @@ static int decode(const unsigned char *p,size_t size,int paint)
     return 0;
 }
 
-static int request(const char *profile)
+static int connect_server(int seconds)
 {
-    int fd=-1,i,version;
-    unsigned long amount;
-    char command[200],head[256];
+    int fd;
     struct hostent *he;
     struct sockaddr_in sa;
     struct timeval timeout;
-    unsigned char *next=NULL;
-    free(payload); payload=NULL; payload_len=0;
     error_text[0]=0;
     he=gethostbyname(host);
     if(!he || he->h_addrtype!=AF_INET || he->h_length!=4) {
-        fail("Cannot resolve server hostname"); return 0;
+        fail("Cannot resolve server hostname"); return -1;
     }
     memset(&sa,0,sizeof sa); sa.sin_family=AF_INET;
     sa.sin_port=htons((unsigned short)port);
     memcpy(&sa.sin_addr,he->h_addr_list[0],4);
     fd=socket(AF_INET,SOCK_STREAM,0);
-    if(fd<0) { fail("Cannot open socket"); goto bad; }
-    timeout.tv_sec=10; timeout.tv_usec=0;
+    if(fd<0) { fail("Cannot open socket"); return -1; }
+    if(!register_socket(fd)) { close(fd); fail("Cancelled"); return -1; }
+    timeout.tv_sec=seconds; timeout.tv_usec=0;
     setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
     if(connect(fd,(struct sockaddr *)&sa,sizeof sa)<0) {
-        fail("Cannot connect to map server"); goto bad;
+        fail("Cannot connect to map server"); close_server(fd); return -1;
     }
+    return fd;
+}
+static int read_line(int fd,char *buf,size_t size)
+{
+    size_t i;
+    for(i=0;i+1<size;i++) {
+        if(!read_all(fd,buf+i,1)) return 0;
+        if(buf[i]=='\n') { buf[i]=0; return 1; }
+    }
+    buf[size-1]=0;
+    return 0;
+}
+static int find_places(const char *query)
+{
+    char command[256],line[512],*name,*tab;
+    int fd,i,count,used;
+    size_t n=strlen(query);
+    result_count=0;
+    if(n==0 || n>QUERYMAX || strchr(query,'\n') || strchr(query,'\r')) {
+        fail("Enter a nonempty search (max 240 bytes)"); return 0;
+    }
+    fd=connect_server(20);
+    if(fd<0) return 0;
+    snprintf(command,sizeof command,"FIND %s\n",query);
+    if(!send_all(fd,command,strlen(command)) || !read_line(fd,line,sizeof line)) {
+        fail("Search server did not reply"); goto bad;
+    }
+    if(sscanf(line,"FOUND %d",&count)!=1 || count<0 || count>FINDMAX) {
+        fail(line); goto bad;
+    }
+    for(i=0;i<count;i++) {
+        if(!read_line(fd,line,sizeof line)) { fail("Incomplete search reply"); goto bad; }
+        used=0;
+        if(sscanf(line,"%lf\t%lf\t%lf%n",&results[i].lat,&results[i].lon,&results[i].span,&used)!=3 ||
+           !used || line[used]!='\t' ||
+           !(results[i].lat>=-MAXLAT && results[i].lat<=MAXLAT &&
+             results[i].lon>=-180 && results[i].lon<=180 &&
+             results[i].span>=10 && results[i].span<=10000000)) {
+            fail("Invalid search result"); goto bad;
+        }
+        name=line+used+1;
+        tab=strchr(name,'\t');
+        if(tab) *tab=0;
+        snprintf(results[i].name,sizeof results[i].name,"%.*s",(int)sizeof(results[i].name)-1,name);
+    }
+    close_server(fd);
+    result_count=count;
+    return 1;
+bad:
+    close_server(fd);
+    return 0;
+}
+
+static int reverse_place(double a,double b,char *address,size_t size)
+{
+    int fd;
+    char command[128],line[512];
+    fd=connect_server(20);
+    if(fd<0) return 0;
+    snprintf(command,sizeof command,"REVERSE %.8f %.8f\n",a,b);
+    if(!send_all(fd,command,strlen(command)) || !read_line(fd,line,sizeof line)) {
+        fail("Reverse lookup did not reply"); close_server(fd); return 0;
+    }
+    close_server(fd);
+    if(strncmp(line,"ADDRESS ",8)) { fail(line); return 0; }
+    snprintf(address,size,"%.*s",(int)size-1,line[8]?line+8:"No address found");
+    return 1;
+}
+
+static int request(const char *profile)
+{
+    int fd=-1,version;
+    unsigned long amount;
+    char command[200],head[256];
+    unsigned char *next=NULL;
+    free(payload); payload=NULL; payload_len=0;
+    fd=connect_server(10);
+    if(fd<0) return 0;
     snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s\n",lat,lon,span,width,height,profile);
     if(!send_all(fd,command,strlen(command))) { fail("Send failed"); goto bad; }
-    for(i=0;i<(int)sizeof(head)-1;i++) {
-        if(!read_all(fd,head+i,1)) { fail("Incomplete reply"); goto bad; }
-        if(head[i]=='\n') break;
-    }
-    head[i]=0;
+    if(!read_line(fd,head,sizeof head)) { fail("Incomplete reply"); goto bad; }
     if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>3) || amount<1 || amount>MAPMAX) {
         fail(head); goto bad;
     }
@@ -249,11 +386,11 @@ static int request(const char *profile)
     if(!next || !read_all(fd,next,(size_t)amount)) { fail("Incomplete map data"); goto bad; }
     payload_version=version;
     if(!decode(next,(size_t)amount,0)) { fail("Invalid display list"); goto bad; }
-    close(fd);
+    close_server(fd);
     payload=next; payload_len=(size_t)amount;
     return 1;
 bad:
-    if(fd>=0) close(fd);
+    if(fd>=0) close_server(fd);
     free(next);
     return 0;
 }
@@ -261,11 +398,28 @@ bad:
 #ifndef HEADLESS
 static Display *dpy;
 static Window win;
-static GC gc;
-static Pixmap backing;
+static GC gc,render_gc;
+static Pixmap backing,render_target;
+static struct view ui,displayed;
+static struct result ui_results[FINDMAX];
+static int ui_count;
+static char ui_notice[256];
+struct completion {
+    struct job job;
+    Pixmap pixmap;
+    int count,ok;
+    struct result results[FINDMAX];
+    char message[256];
+};
+static struct completion done;
+static int has_done;
 static XFontStruct *font;
 static unsigned long palette[11],background,ink,statusbg,white;
 static Atom wmdelete;
+static int search_mode,selected,marker_on;
+static double marker_lat,marker_lon;
+static unsigned long marker_color;
+static char query[QUERYMAX+1],search_message[256];
 static const char *colors[]={"#fbf8ed","#83a965","#6aadd5","#9a967f","#7a7470","#bcb4a4","#cba24e","#d58a45","#bc6446","#c8c1b4","#d6cfc2"};
 static int widths[]={0,1,2,1,1,2,3,4,5,1,1};
 
@@ -284,15 +438,15 @@ static void draw_line(int style,const unsigned char *p,int n)
         points[i].y=(short)u16(p+i*4+2);
     }
     ls=(style==3 || style==4)?LineOnOffDash:LineSolid;
-    XSetForeground(dpy,gc,palette[style]);
-    XSetLineAttributes(dpy,gc,widths[style],ls,CapRound,JoinRound);
-    XDrawLines(dpy,backing,gc,points,n,CoordModeOrigin);
+    XSetForeground(dpy,render_gc,palette[style]);
+    XSetLineAttributes(dpy,render_gc,widths[style],ls,CapRound,JoinRound);
+    XDrawLines(dpy,render_target,render_gc,points,n,CoordModeOrigin);
 }
 static void draw_text(int x,int y,const unsigned char *p,int n)
 {
-    XSetForeground(dpy,gc,ink);
-    XSetBackground(dpy,gc,background);
-    XDrawImageString(dpy,backing,gc,x,y,(const char *)p,n);
+    XSetForeground(dpy,render_gc,ink);
+    XSetBackground(dpy,render_gc,background);
+    XDrawImageString(dpy,render_target,render_gc,x,y,(const char *)p,n);
 }
 /* Draw the X core font into a 1-bit pixmap, retrieve the pixels, rotate
  * in software, and paint only the set pixels through an X clip mask. */
@@ -315,8 +469,8 @@ static void draw_rotated_text(int x,int y,int angle,const unsigned char *p,int n
     if(sw<=0 || sh<=0) return;
     /* Horizontal labels do not require a bitmap round trip. */
     if(angle==0) {
-        XSetForeground(dpy,gc,ink);
-        XDrawString(dpy,backing,gc,x-sw/2-left,y-sh/2+asc,(const char *)p,n);
+        XSetForeground(dpy,render_gc,ink);
+        XDrawString(dpy,render_target,render_gc,x-sw/2-left,y-sh/2+asc,(const char *)p,n);
         return;
     }
     source=XCreatePixmap(dpy,win,(unsigned int)sw,(unsigned int)sh,1);
@@ -342,34 +496,118 @@ static void draw_rotated_text(int x,int y,int angle,const unsigned char *p,int n
     free(dst);
     if(!mask) return;
     ox=x-dw/2; oy=y-dh/2;
-    XSetClipMask(dpy,gc,mask);
-    XSetClipOrigin(dpy,gc,ox,oy);
-    XSetForeground(dpy,gc,ink);
-    XFillRectangle(dpy,backing,gc,ox,oy,(unsigned int)dw,(unsigned int)dh);
-    XSetClipMask(dpy,gc,None);
-    XSetClipOrigin(dpy,gc,0,0);
+    XSetClipMask(dpy,render_gc,mask);
+    XSetClipOrigin(dpy,render_gc,ox,oy);
+    XSetForeground(dpy,render_gc,ink);
+    XFillRectangle(dpy,render_target,render_gc,ox,oy,(unsigned int)dw,(unsigned int)dh);
+    XSetClipMask(dpy,render_gc,None);
+    XSetClipOrigin(dpy,render_gc,0,0);
     XFreePixmap(dpy,mask);
+}
+/* Small overlay; no toolkit and no requests until Return is pressed. */
+static void overlay_text(int x,int y,const char *s)
+{
+    int cells=(ui.width-x-4)/(font && font->max_bounds.width>0?font->max_bounds.width:6);
+    int n=(int)strlen(s);
+    if(cells<0) return;
+    if(n>cells) n=cells;
+    if(n) XDrawString(dpy,win,gc,x,y,s,n);
+}
+static void search_overlay(void)
+{
+    char line[512];
+    int i,boxh=68+(search_mode==2?ui_count*20:0),shortlen;
+    if(!search_mode) return;
+    if(boxh>ui.height+FOOTER) boxh=ui.height+FOOTER;
+    XSetForeground(dpy,gc,statusbg);
+    XFillRectangle(dpy,win,gc,0,0,(unsigned int)ui.width,(unsigned int)boxh);
+    XSetForeground(dpy,gc,white);
+    overlay_text(8,14,"Online place/address search (Nominatim; no private information)");
+    shortlen=(ui.width-24)/(font && font->max_bounds.width>0?font->max_bounds.width:6);
+    if(shortlen<1) shortlen=1;
+    snprintf(line,sizeof line,"> %s%s",strlen(query)>(size_t)shortlen?query+strlen(query)-shortlen:query,
+        search_mode==1?"_":"");
+    overlay_text(8,32,line);
+    if(search_mode==3) overlay_text(8,51,"Searching... waiting for server");
+    else if(search_mode==1) overlay_text(8,51,search_message[0]?search_message:"Enter: search   Esc: cancel");
+    else {
+        overlay_text(8,51,"Up/Down + Enter or 1-5: go   Esc: cancel");
+        for(i=0;i<ui_count;i++) {
+            if(55+i*20+19>boxh) break;
+            XSetForeground(dpy,gc,i==selected?background:statusbg);
+            XFillRectangle(dpy,win,gc,4,55+i*20,(unsigned int)(ui.width>8?ui.width-8:1),19);
+            XSetForeground(dpy,gc,i==selected?ink:white);
+            snprintf(line,sizeof line,"%d. %s",i+1,ui_results[i].name);
+            overlay_text(8,69+i*20,line);
+        }
+    }
+    XFlush(dpy);
+}
+static void draw_marker(void)
+{
+    double scale,x,y,dx,dy;
+    int px,py;
+    if(!marker_on) return;
+    scale=span/cos(lat*PI/180.0);
+    dx=EARTH*(marker_lon-lon)*PI/180.0;
+    dy=EARTH*(log(tan(PI/4.0+marker_lat*PI/360.0))-log(tan(PI/4.0+lat*PI/360.0)));
+    x=width/2.0+dx*width/scale;
+    y=height/2.0-dy*width/scale;
+    if(x<8 || y<8 || x>=width-8 || y>=height-8) return;
+    px=(int)(x+.5); py=(int)(y+.5);
+    XSetLineAttributes(dpy,render_gc,2,LineSolid,CapButt,JoinMiter);
+    XSetForeground(dpy,render_gc,marker_color);
+    XDrawArc(dpy,render_target,render_gc,px-7,py-7,14,14,0,360*64);
+    XDrawLine(dpy,render_target,render_gc,px-10,py,px+10,py);
+    XDrawLine(dpy,render_target,render_gc,px,py-10,px,py+10);
 }
 static void expose(void)
 {
-    if(backing) XCopyArea(dpy,backing,win,gc,0,0,(unsigned int)width,(unsigned int)(height+FOOTER),0,0);
+    int w,h,cells,n;
+    char first[256];
+    const char *notice=ui_notice[0]?ui_notice:"/: search   Right click: address   M: clear marker";
+    if(backing) {
+        w=displayed.width<ui.width?displayed.width:ui.width;
+        h=displayed.height+FOOTER<ui.height+FOOTER?displayed.height+FOOTER:ui.height+FOOTER;
+        XCopyArea(dpy,backing,win,gc,0,0,(unsigned int)w,(unsigned int)h,0,0);
+    } else XClearWindow(dpy,win);
+    XSetForeground(dpy,gc,statusbg);
+    XFillRectangle(dpy,win,gc,0,ui.height+52,(unsigned int)ui.width,32);
+    XSetForeground(dpy,gc,white);
+    cells=(ui.width-10)/(font && font->max_bounds.width>0?font->max_bounds.width:6);
+    if(cells<1) cells=1;
+    n=(int)strlen(notice);
+    if(n>cells) {
+        n=cells;
+        while(n>cells/2 && notice[n]!=' ') n--;
+        if(n<=cells/2) n=cells;
+    }
+    memcpy(first,notice,(size_t)n); first[n]=0;
+    overlay_text(6,ui.height+64,first);
+    if(notice[n]) {
+        if(notice[n]==' ') n++;
+        overlay_text(6,ui.height+80,notice+n);
+    }
+    search_overlay();
+    XFlush(dpy);
 }
-static void redraw(void)
+static Pixmap render_frame(void)
 {
     char status[256],stats[256],legend[256],item[40];
     struct timeval start,finish;
     double ms;
     int i;
     const char *short_names[]={"","park","water","path","rail","local","tert","main","hwy","svc","lot"};
-    XSync(dpy,False);
     gettimeofday(&start,NULL);
-    if(backing) XFreePixmap(dpy,backing);
-    backing=XCreatePixmap(dpy,win,(unsigned int)width,(unsigned int)(height+FOOTER),
+    render_target=XCreatePixmap(dpy,win,(unsigned int)width,(unsigned int)(height+FOOTER),
         (unsigned int)DefaultDepth(dpy,DefaultScreen(dpy)));
-    XSetForeground(dpy,gc,background);
-    XFillRectangle(dpy,backing,gc,0,0,(unsigned int)width,(unsigned int)height);
-    if(payload) decode(payload,payload_len,1);
-    XCopyArea(dpy,backing,win,gc,0,0,(unsigned int)width,(unsigned int)height,0,0);
+    XSetForeground(dpy,render_gc,background);
+    XFillRectangle(dpy,render_target,render_gc,0,0,(unsigned int)width,(unsigned int)height);
+    if(payload && !decode(payload,payload_len,1)) {
+        XFreePixmap(dpy,render_target); return None;
+    }
+    if(cancelled()) { XFreePixmap(dpy,render_target); return None; }
+    draw_marker();
     XSync(dpy,False);
     gettimeofday(&finish,NULL);
     ms=(finish.tv_sec-start.tv_sec)*1000.0+(finish.tv_usec-start.tv_usec)/1000.0;
@@ -378,8 +616,7 @@ static void redraw(void)
             lat,lon,span/1000.0,(unsigned long)payload_len);
         snprintf(stats,sizeof stats,"%.1f ms | lines %lu/%lu | vertices %lu/%lu | labels %lu/%lu",
             ms,shown_lines,lines,shown_vertices,vertices,shown_labels,labels);
-        printf("%s\n",stats);
-        fflush(stdout);
+        printf("%s\n",stats); fflush(stdout);
     } else {
         snprintf(status,sizeof status,"%.140s | R to retry",error_text);
         stats[0]=0;
@@ -390,38 +627,195 @@ static void redraw(void)
         strcat(legend,item);
     }
     strcat(legend,labels_on?"B:labels+":"B:labels-");
-    XSetForeground(dpy,gc,statusbg);
-    XFillRectangle(dpy,backing,gc,0,height,(unsigned int)width,FOOTER);
-    XSetForeground(dpy,gc,white);
-    XDrawString(dpy,backing,gc,6,height+13,status,(int)strlen(status));
-    XDrawString(dpy,backing,gc,6,height+29,stats,(int)strlen(stats));
-    XDrawString(dpy,backing,gc,6,height+45,legend,(int)strlen(legend));
-    XCopyArea(dpy,backing,win,gc,0,height,(unsigned int)width,FOOTER,0,height);
-    XFlush(dpy);
+    XSetForeground(dpy,render_gc,statusbg);
+    XFillRectangle(dpy,render_target,render_gc,0,height,(unsigned int)width,FOOTER);
+    XSetForeground(dpy,render_gc,white);
+    XDrawString(dpy,render_target,render_gc,6,height+13,status,(int)strlen(status));
+    XDrawString(dpy,render_target,render_gc,6,height+29,stats,(int)strlen(stats));
+    XDrawString(dpy,render_target,render_gc,6,height+45,legend,(int)strlen(legend));
+    XSync(dpy,False);
+    return render_target;
 }
-static void refresh(void)
+static void set_render_view(const struct view *v)
 {
-    request(profile);
-    redraw();
+    lat=v->lat; lon=v->lon; span=v->span; width=v->width; height=v->height;
+    profile=v->profile; visible=v->visible; labels_on=v->labels_on;
+    marker_on=v->marker_on; marker_lat=v->marker_lat; marker_lon=v->marker_lon;
+}
+static int same_map(const struct view *a,const struct view *b)
+{
+    return a->lat==b->lat && a->lon==b->lon && a->span==b->span &&
+      a->width==b->width && a->height==b->height && !strcmp(a->profile,b->profile);
+}
+static void *worker(void *unused)
+{
+    struct job j;
+    struct completion c;
+    struct view cached;
+    int cache_valid=0;
+    Pixmap stale;
+    (void)unused;
+    memset(&cached,0,sizeof cached);
+    for(;;) {
+        pthread_mutex_lock(&work_lock);
+        while(!pending && !stopping) pthread_cond_wait(&work_cond,&work_lock);
+        if(stopping) { pthread_mutex_unlock(&work_lock); break; }
+        j=queued; pending=0; worker_serial=j.serial;
+        pthread_mutex_unlock(&work_lock);
+        memset(&c,0,sizeof c); c.job=j;
+        if(j.kind==JOB_MAP) {
+            set_render_view(&j.view);
+            if(j.force || !cache_valid || !same_map(&cached,&j.view)) {
+                cache_valid=request(j.view.profile);
+                if(cache_valid) cached=j.view;
+            }
+            if(!cancelled()) c.pixmap=render_frame();
+        } else if(j.kind==JOB_FIND) {
+            c.ok=find_places(j.query);
+            c.count=result_count;
+            memcpy(c.results,results,sizeof results);
+            if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
+        } else {
+            c.ok=reverse_place(j.at_lat,j.at_lon,c.message,sizeof c.message);
+            if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
+        }
+        stale=None;
+        pthread_mutex_lock(&work_lock);
+        if(j.serial==serial && !stopping) {
+            if(has_done) stale=done.pixmap;
+            done=c; has_done=1;
+            c.pixmap=None;
+            (void)write(wakepipe[1],"x",1);
+        }
+        pthread_mutex_unlock(&work_lock);
+        if(stale) XFreePixmap(dpy,stale);
+        if(c.pixmap) XFreePixmap(dpy,c.pixmap);
+    }
+    free(payload); payload=NULL;
+    return NULL;
+}
+static void cancel_work(void)
+{
+    pthread_mutex_lock(&work_lock);
+    serial++; pending=0;
+    if(worker_fd>=0) shutdown(worker_fd,SHUT_RDWR);
+    pthread_mutex_unlock(&work_lock);
+}
+static void submit(int kind,int force,double a,double b)
+{
+    pthread_mutex_lock(&work_lock);
+    serial++;
+    if(worker_fd>=0) shutdown(worker_fd,SHUT_RDWR);
+    queued.serial=serial; queued.kind=kind; queued.force=force;
+    queued.view=ui; queued.at_lat=a; queued.at_lon=b;
+    memcpy(queued.query,query,sizeof query);
+    pending=1;
+    pthread_cond_signal(&work_cond);
+    pthread_mutex_unlock(&work_lock);
+    snprintf(ui_notice,sizeof ui_notice,"%s",kind==JOB_MAP?"Rendering map...":kind==JOB_REVERSE?"Looking up address...":"Searching...");
+    expose();
+}
+static void consume(void)
+{
+    struct completion c;
+    char buf[64];
+    unsigned long current;
+    int ready;
+    while(read(wakepipe[0],buf,sizeof buf)>0) {}
+    pthread_mutex_lock(&work_lock);
+    ready=has_done; current=serial;
+    if(ready) { c=done; has_done=0; }
+    pthread_mutex_unlock(&work_lock);
+    if(!ready) return;
+    if(c.job.serial!=current) { if(c.pixmap) XFreePixmap(dpy,c.pixmap); return; }
+    ui_notice[0]=0;
+    if(c.job.kind==JOB_MAP) {
+        if(c.pixmap) {
+            if(backing) XFreePixmap(dpy,backing);
+            backing=c.pixmap; displayed=c.job.view;
+        } else snprintf(ui_notice,sizeof ui_notice,"Render failed; R to retry");
+    } else if(c.job.kind==JOB_FIND) {
+        ui_count=c.count; memcpy(ui_results,c.results,sizeof ui_results);
+        if(c.ok && c.count>0) { selected=0; search_mode=2; }
+        else { search_mode=1; snprintf(search_message,sizeof search_message,"%s",c.ok?"No matches; edit query or Esc":c.message); }
+    } else {
+        snprintf(ui_notice,sizeof ui_notice,"%s%.240s",c.ok?"Nearest: ":"",c.message);
+        printf("%s\n",ui_notice); fflush(stdout);
+    }
+    expose();
+}
+static void redraw(void) { submit(JOB_MAP,0,0,0); }
+static void refresh(void) { submit(JOB_MAP,0,0,0); }
+static void lookup_pointer(int x,int y)
+{
+    double scale,a,b,merc;
+    if(!backing || x<0 || y<0 || x>=displayed.width || y>=displayed.height || y>=ui.height) return;
+    scale=displayed.span/cos(displayed.lat*PI/180.0)/displayed.width;
+    b=displayed.lon+(x-displayed.width/2.0)*scale/EARTH*180.0/PI;
+    merc=log(tan(PI/4.0+displayed.lat*PI/360.0))+(displayed.height/2.0-y)*scale/EARTH;
+    a=(2.0*atan(exp(merc))-PI/2.0)*180.0/PI;
+    if(a>MAXLAT) a=MAXLAT;
+    if(a<-MAXLAT) a=-MAXLAT;
+    while(b>180) b-=360;
+    while(b<-180) b+=360;
+    ui.lat=displayed.lat; ui.lon=displayed.lon; ui.span=displayed.span;
+    submit(JOB_REVERSE,0,a,b);
 }
 /* Shift the view in projected coordinates; same scale as mapserver.py. */
 static void pan(double fx,double fy)
 {
-    double scale=span/cos(lat*PI/180.0),y;
-    y=EARTH*log(tan(PI/4.0+lat*PI/360.0));
-    y+=fy*scale*height/width;
-    lat=(2.0*atan(exp(y/EARTH))-PI/2.0)*180.0/PI;
-    lon+=fx*scale/EARTH*180.0/PI;
-    if(lat>MAXLAT) lat=MAXLAT;
-    if(lat<-MAXLAT) lat=-MAXLAT;
-    while(lon>180.0) lon-=360.0;
-    while(lon<-180.0) lon+=360.0;
+    double scale=ui.span/cos(ui.lat*PI/180.0),y;
+    y=EARTH*log(tan(PI/4.0+ui.lat*PI/360.0));
+    y+=fy*scale*ui.height/ui.width;
+    ui.lat=(2.0*atan(exp(y/EARTH))-PI/2.0)*180.0/PI;
+    ui.lon+=fx*scale/EARTH*180.0/PI;
+    if(ui.lat>MAXLAT) ui.lat=MAXLAT;
+    if(ui.lat<-MAXLAT) ui.lat=-MAXLAT;
+    while(ui.lon>180.0) ui.lon-=360.0;
+    while(ui.lon<-180.0) ui.lon+=360.0;
 }
 static void zoom(double factor)
 {
-    span*=factor;
-    if(span<10.0) span=10.0;
-    if(span>10000000.0) span=10000000.0;
+    ui.span*=factor;
+    if(ui.span<10.0) ui.span=10.0;
+    if(ui.span>10000000.0) ui.span=10000000.0;
+}
+static int search_key(XKeyEvent *ev)
+{
+    KeySym key;
+    char chars[32];
+    int i,n;
+    size_t len;
+    n=XLookupString(ev,chars,sizeof chars,&key,NULL);
+    if(key==XK_Escape) { cancel_work(); search_mode=0; ui_notice[0]=0; if(!backing || !same_map(&displayed,&ui)) refresh(); else expose(); return 0; }
+    if(search_mode==3) return 0;
+    if(search_mode==2) {
+        if(key==XK_Up && selected>0) selected--;
+        else if(key==XK_Down && selected+1<ui_count) selected++;
+        else if(key>=XK_1 && key<XK_1+(KeySym)ui_count) {
+            selected=(int)(key-XK_1); key=XK_Return;
+        }
+        if(key==XK_Return || key==XK_KP_Enter) {
+            ui.lat=ui.marker_lat=ui_results[selected].lat;
+            ui.lon=ui.marker_lon=ui_results[selected].lon;
+            ui.span=ui_results[selected].span;
+            ui.marker_on=1; search_mode=0;
+            return 1;
+        }
+        search_overlay(); return 0;
+    }
+    if(key==XK_Return || key==XK_KP_Enter) {
+        if(!query[0]) return 0;
+        search_mode=3; submit(JOB_FIND,0,0,0); return 0;
+    }
+    len=strlen(query);
+    if(key==XK_BackSpace || key==XK_Delete) { if(len) query[len-1]=0; }
+    else if((ev->state&ControlMask) && key==XK_u) query[0]=0;
+    else for(i=0;i<n && len<QUERYMAX;i++)
+        if((unsigned char)chars[i]>=32 && (unsigned char)chars[i]<127) {
+            query[len++]=chars[i]; query[len]=0;
+        }
+    search_message[0]=0; search_overlay(); return 0;
 }
 static int gui(void)
 {
@@ -429,16 +823,24 @@ static int gui(void)
     XEvent ev,last;
     KeySym key;
     XSizeHints hints;
+    pthread_t thread;
+    fd_set fds;
+    int xfd,fdmax;
+    struct timeval poll_wait;
+    ui.lat=lat; ui.lon=lon; ui.span=span; ui.width=width; ui.height=height;
+    ui.profile=profile; ui.visible=visible; ui.labels_on=labels_on;
+    if(!XInitThreads()) { fprintf(stderr,"Xlib thread support unavailable\n"); return 1; }
     dpy=XOpenDisplay(NULL);
     if(!dpy) { fprintf(stderr,"Cannot open X display\n"); return 1; }
     screen=DefaultScreen(dpy);
     ink=BlackPixel(dpy,screen); white=WhitePixel(dpy,screen);
     background=color(colors[0],white);
     statusbg=color("#343c42",ink);
+    marker_color=color("#c02020",ink);
     for(i=1;i<=10;i++) palette[i]=color(colors[i],ink);
-    win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)width,
-        (unsigned int)(height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.3");
+    win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
+        (unsigned int)(ui.height+FOOTER),0,ink,background);
+    XStoreName(dpy,win,"RetroMap 0.5");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -448,24 +850,44 @@ static int gui(void)
     gc=XCreateGC(dpy,win,0,NULL);
     font=XLoadQueryFont(dpy,"fixed");
     if(font) XSetFont(dpy,gc,font->fid);
+    render_gc=XCreateGC(dpy,win,0,NULL);
+    if(font) XSetFont(dpy,render_gc,font->fid);
+    XSetGraphicsExposures(dpy,gc,False);
+    if(pipe(wakepipe)<0) { perror("pipe"); return 1; }
+    fcntl(wakepipe[0],F_SETFL,O_NONBLOCK);
+    fcntl(wakepipe[1],F_SETFL,O_NONBLOCK);
+    if(pthread_create(&thread,NULL,worker,NULL)!=0) { fprintf(stderr,"Cannot start render worker\n"); return 1; }
+    xfd=ConnectionNumber(dpy); fdmax=xfd>wakepipe[0]?xfd:wakepipe[0];
     XSelectInput(dpy,win,ExposureMask|KeyPressMask|StructureNotifyMask|ButtonPressMask|ButtonReleaseMask);
     XMapWindow(dpy,win);
     refresh();
     while(!quit) {
+        if(!XPending(dpy)) {
+            FD_ZERO(&fds); FD_SET(xfd,&fds); FD_SET(wakepipe[0],&fds);
+            poll_wait.tv_sec=0; poll_wait.tv_usec=100000;
+            if(select(fdmax+1,&fds,NULL,NULL,&poll_wait)<0) {
+                if(errno==EINTR) continue;
+                break;
+            }
+            if(FD_ISSET(wakepipe[0],&fds)) consume();
+            if(!XPending(dpy)) continue;
+        }
         XNextEvent(dpy,&ev);
         changed=0;
         switch(ev.type) {
         case Expose: if(ev.xexpose.count==0) expose(); break;
         case ConfigureNotify:
             while(XCheckTypedWindowEvent(dpy,win,ConfigureNotify,&last)) ev=last;
-            if(ev.xconfigure.width!=width || ev.xconfigure.height!=height+FOOTER) {
-                width=ev.xconfigure.width; height=ev.xconfigure.height-FOOTER;
-                if(width<16) width=16;
-                if(height<16) height=16;
+            if(ev.xconfigure.width!=ui.width || ev.xconfigure.height!=ui.height+FOOTER) {
+                ui.width=ev.xconfigure.width; ui.height=ev.xconfigure.height-FOOTER;
+                if(ui.width<16) ui.width=16;
+                if(ui.height<16) ui.height=16;
+                XClearWindow(dpy,win);
                 changed=1;
             }
             break;
         case KeyPress:
+            if(search_mode) { changed=search_key(&ev.xkey); break; }
             key=XLookupKeysym(&ev.xkey,0);
             if(key==XK_q || key==XK_Escape) quit=1;
             else if(key==XK_Left || key==XK_h) { pan(-.25,0); changed=1; }
@@ -476,54 +898,74 @@ static int gui(void)
             else if(key==XK_minus || key==XK_KP_Subtract) { zoom(2); changed=1; }
             else if(key>=XK_0 && key<=XK_9) {
                 i=(int)(key-XK_0); if(i==0) i=10;
-                visible^=1U<<i; redraw();
+                ui.visible^=1U<<i; redraw();
             }
-            else if(key==XK_b) { labels_on=!labels_on; redraw(); }
-            else if(key==XK_a) { visible=ALL_STYLES; labels_on=1; redraw(); }
+            else if(key==XK_b) { ui.labels_on=!ui.labels_on; redraw(); }
+            else if(key==XK_a) { ui.visible=ALL_STYLES; ui.labels_on=1; redraw(); }
             else if(key==XK_space) redraw();
             else if(key==XK_t) {
-                if(!strcmp(profile,"X11F")) profile="X11FL";
-                else if(!strcmp(profile,"X11FL")) profile="X11F";
-                else profile=!strcmp(profile,"X11R")?"X11":"X11R";
+                if(!strcmp(ui.profile,"X11F")) ui.profile="X11FL";
+                else if(!strcmp(ui.profile,"X11FL")) ui.profile="X11F";
+                else ui.profile=!strcmp(ui.profile,"X11R")?"X11":"X11R";
                 changed=1;
             }
-            else if(key==XK_r) changed=1;
+            else if(key==XK_slash) { cancel_work(); search_mode=1; search_message[0]=0; ui_notice[0]=0; expose(); }
+            else if(key==XK_m) { ui.marker_on=0; redraw(); }
+            else if(key==XK_i) lookup_pointer(ev.xkey.x,ev.xkey.y);
+            else if(key==XK_r) submit(JOB_MAP,1,0,0);
             break;
         case ButtonPress:
-            if(ev.xbutton.y>=height) break;
-            if(ev.xbutton.button==Button4) { zoom(.5); changed=1; }
+            if(search_mode) break;
+            if(ev.xbutton.y>=ui.height) break;
+            if(ev.xbutton.button==Button3) lookup_pointer(ev.xbutton.x,ev.xbutton.y);
+            else if(ev.xbutton.button==Button4) { zoom(.5); changed=1; }
             else if(ev.xbutton.button==Button5) { zoom(2); changed=1; }
-            else if(ev.xbutton.button==Button1) { drag=1; sx=ev.xbutton.x; sy=ev.xbutton.y; }
+            else if(ev.xbutton.button==Button1) {
+                cancel_work();
+                if(backing) { ui.lat=displayed.lat; ui.lon=displayed.lon; ui.span=displayed.span; }
+                drag=1; sx=ev.xbutton.x; sy=ev.xbutton.y;
+            }
             break;
         case ButtonRelease:
+            if(search_mode) { drag=0; break; }
             if(drag && ev.xbutton.button==Button1) {
                 drag=0;
                 if(abs(ev.xbutton.x-sx)+abs(ev.xbutton.y-sy)<5)
-                    pan((sx-width/2.0)/width,(height/2.0-sy)/height);
-                else pan((sx-ev.xbutton.x)/(double)width,(ev.xbutton.y-sy)/(double)height);
+                    pan((sx-ui.width/2.0)/ui.width,(ui.height/2.0-sy)/ui.height);
+                else pan((sx-ev.xbutton.x)/(double)ui.width,(ev.xbutton.y-sy)/(double)ui.height);
                 changed=1;
             }
             break;
         case ClientMessage: if((Atom)ev.xclient.data.l[0]==wmdelete) quit=1; break;
         }
-        if(changed && !quit) refresh();
+        if(changed && !quit) { if(search_mode) expose(); else refresh(); }
     }
+    cancel_work();
+    pthread_mutex_lock(&work_lock); stopping=1; pthread_cond_signal(&work_cond); pthread_mutex_unlock(&work_lock);
+    pthread_join(thread,NULL);
+    if(has_done && done.pixmap) XFreePixmap(dpy,done.pixmap);
+    close(wakepipe[0]); close(wakepipe[1]);
     if(backing) XFreePixmap(dpy,backing);
+    XFreeGC(dpy,render_gc);
     if(font) XFreeFont(dpy,font);
     XFreeGC(dpy,gc);
     XCloseDisplay(dpy);
-    free(payload);
     return 0;
 }
 #endif
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON]\n",name);
 }
 int main(int argc,char **argv)
 {
     int i,dump=0;
+    const char *find_query=NULL;
+    int reverse_query=0;
+    double revlat=0,revlon=0;
+    char address[256];
+    signal(SIGPIPE,SIG_IGN);
 #ifdef HEADLESS
     dump=1;
 #endif
@@ -534,6 +976,8 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"-s") && i+1<argc) span=atof(argv[++i]);
         else if(!strcmp(argv[i],"-g") && i+2<argc) { width=atoi(argv[++i]); height=atoi(argv[++i]); }
         else if(!strcmp(argv[i],"--dump")) dump=1;
+        else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
+        else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }
         else if(!strcmp(argv[i],"--flat")) profile=!strcmp(profile,"X11R")?"X11":"X11FL";
         else if(!strcmp(argv[i],"--legacy")) profile=!strcmp(profile,"X11FL")?"X11":"X11R";
         else if(!strcmp(argv[i],"--hide") && i+1<argc) {
@@ -546,6 +990,17 @@ int main(int argc,char **argv)
     if(!(lat>=-MAXLAT && lat<=MAXLAT && lon>=-180 && lon<=180 && span>=10 && span<=10000000)
         || port<1 || port>65535 || width<16 || width>4096 || height<16 || height>4096) {
         usage(argv[0]); return 1;
+    }
+    if(reverse_query) {
+        if(!reverse_place(revlat,revlon,address,sizeof address)) { fprintf(stderr,"%s\n",error_text); return 1; }
+        printf("%s (c) OpenStreetMap contributors\n",address); return 0;
+    }
+    if(find_query) {
+        if(!find_places(find_query)) { fprintf(stderr,"%s\n",error_text); return 1; }
+        printf("FOUND %d (c) OpenStreetMap contributors\n",result_count);
+        for(i=0;i<result_count;i++)
+            printf("%d. %.8f %.8f %.0f m %s\n",i+1,results[i].lat,results[i].lon,results[i].span,results[i].name);
+        return 0;
     }
     if(dump) {
         if(!request(profile)) { fprintf(stderr,"%s\n",error_text); return 1; }

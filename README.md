@@ -1,4 +1,4 @@
-# RetroMap 0.3
+# RetroMap 0.5
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -9,7 +9,7 @@ are server-side.
 ## Quick start (synthetic map)
 
 Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
-Client needs GCC, make, and Xlib development headers.
+Client needs GCC, make, Xlib development headers with thread support, and POSIX pthreads.
 
 On current Debian/Ubuntu:
 
@@ -51,11 +51,12 @@ All classes are initially visible. Toggle them with the number keys:
 These controls repaint the already received display list without sending a map
 request. Hidden class labels are also skipped on protocol v3. The footer and
 terminal show wall-clock milliseconds for clearing, decoding, painting and
-copying the map, including XSync completion but excluding network time or server
-compilation; visible/total line, vertex and label counts are displayed. Press
+drawing the map, including XSync completion of offscreen drawing but excluding the final
+window copy, network time and server compilation; visible/total line, vertex and label counts are displayed. Press
 Space several times to compare timings. Server LOD still determines which
-features exist in the payload (paths require <7 ground metres per pixel).
+features exist in the payload. See the thresholds below.
 T switches between angled and flat label layouts with a new server request.
+Slash (/) opens place/address search; M clears the selected-location marker.
 
 Use --hide 230b to start with water, paths, parking and labels hidden.
 In --dump mode, the client prints counts by feature class as well.
@@ -91,7 +92,7 @@ The importer stores the nodes temporarily, resolves way coordinates, filters
 by tag, and builds an in-memory SQLite R-tree of feature bounding boxes.
 The node table is discarded after import. Subsequent requests don't scan the
 PBF. Import progress is displayed every few seconds. Startup time and peak RAM depend on extract size; the full Ontario file
-is not the recommended v0.3 input. There is no persistent index yet.
+is not the recommended v0.5 input. There is no persistent index yet.
 
 For remote access on a trusted LAN, bind the server to a LAN IP or all
 interfaces and specify that IP on the client:
@@ -115,7 +116,7 @@ Other client options:
     --selftest    Run the monochrome mask rotation unit test and exit
     --hgr         Request a 280x192 HGR-profile map and print statistics
 
-Use the v0.3 server for feature filtering including service/parking and their
+Use the v0.3 or newer server for feature filtering including service/parking and their
 labels. Older clients can still connect using the original X11, X11R, SHR
 and HGR profiles. The v0.3 client can connect to a v0.2 server with --legacy
 (or a v0.1 server with --legacy --flat); legacy labels cannot be hidden by
@@ -125,9 +126,97 @@ On older Linux installations, use the system XFree86 headers/libraries:
 
     make X11INC=-I/usr/X11R6/include X11LIB='-L/usr/X11R6/lib -lX11'
 
-The C code avoids external dependencies other than libc, libm and Xlib.
+The C code avoids external dependencies other than libc, libm, pthreads and Xlib.
 It is written in C89 style with POSIX sockets and snprintf. A real
 Slackware 8.1 build has not been tested.
+
+## Optional online place/address lookup (Nominatim)
+
+Search is disabled by default. The server operator must configure a Nominatim
+search endpoint explicitly. You can use your own local Nominatim instance
+or an appropriate provider. The map data still comes entirely from the
+local OSM extract, not Nominatim.
+
+If you personally elect to use the public service, first read and agree to
+its usage policy: https://operations.osmfoundation.org/policies/nominatim/.
+It is intended for modest, interactive, user-initiated use; no private or
+confidential input, autocomplete, bulk lookup or systematic queries. Run a
+single proxy instance on a trusted LAN; the operator is responsible for
+compliance. Example configuration for the public endpoint:
+
+    python3 mapserver.py gta.osm.pbf --bind 0.0.0.0 \
+        --nominatim-url https://nominatim.openstreetmap.org/search \
+        --nominatim-countries ca
+
+Use --nominatim-contact to append your contact information to the identifying
+RetroMap User-Agent if desired. Omit --nominatim-countries for unrestricted
+search; the optional comma-separated country codes restrict results.
+Changing the URL switches providers without modifying client code.
+
+Press / in RetroMap. Enter a street address, neighbourhood, business or
+landmark, optionally adding a city and province, then press Enter. A visible
+"Searching..." message appears while the request is pending. Up/Down selects
+a result and Enter jumps to it, or press 1-5 to jump directly. Esc cancels.
+The map is centered and approximately zoomed to the result bounds, with a
+red crosshair at the result. Press M to remove the marker. Searches use
+ASCII in the X11 dialog for compatibility; result names are transliterated
+to ASCII for retro clients.
+
+The backend caches successful responses (including no matches) persistently
+in ~/.cache/retromap/nominatim.sqlite3. Override with --search-cache PATH.
+Repeat lookups use the cache; uncached requests are spaced by at least 1.1
+seconds after the preceding request completes. The HTTP request identifies
+the application, is bounded in size, times out, and is not retried
+automatically. Search results may include addresses in the local cache;
+delete the cache to remove them. Do not submit personal/confidential data.
+Network lookup runs on the client worker; the server serializes geocoding
+requests and may finish an already submitted lookup after client cancellation.
+
+The geocoder can locate places outside the downloaded map bounds; in that
+case the map may be empty. It does not fetch map data on demand. No external
+request occurs on startup, panning, zooming, or typing search text.
+
+Test a lookup without X11:
+
+    make mapdump
+    ./mapdump --find "Toronto City Hall, Ontario"
+
+Search output includes OSM attribution and a suggested viewport width.
+The integration tests use a local mock HTTP provider, not the public API.
+
+### Reverse lookup
+
+With the mouse over the displayed map, right-click or press I to request
+the nearest mapped address. The address appears in the footer and terminal.
+No lookup is triggered by mouse movement, only an explicit action.
+The location is calculated from the last displayed viewport, not an
+unfinished pan or zoom. Nominatim finds a nearby suitable OSM feature;
+it is not guaranteed to be the exact street address at the cursor.
+
+The reverse endpoint is inferred by replacing /search with /reverse in
+the configured Nominatim URL. Override with --nominatim-reverse-url if
+necessary. Forward and reverse share the same cache and 1.1-second
+rate limiter. Coordinates are rounded to five decimal places for caching.
+Country filtering applies to forward search only.
+
+Command-line test: ./mapdump --reverse 43.65 -79.38
+
+Wire request: REVERSE latitude longitude followed by LF.
+Reply: ADDRESS ASCII display name followed by LF (empty name if none),
+or ERR description followed by LF.
+
+### Search wire protocol
+
+On its own TCP connection, send UTF-8 (ASCII is sufficient):
+
+    FIND Toronto City Hall, Ontario
+
+The server replies `FOUND N\n` (0-5 matches), then N lines. Each line is
+latitude, longitude, suggested horizontal width in ground metres, and
+ASCII display name, separated by literal TAB characters. Lines end in LF.
+The server closes the connection after the reply. On failure, it returns
+`ERR description\n`. Existing MAP requests and all binary map display-list
+versions remain unchanged.
 
 ## Protocol
 
@@ -180,6 +269,41 @@ to draw only the glyph pixels. Horizontal labels in X11R bypass the bitmap
 round trip. A 6502 implementation could decode commands
 directly from a TCP stream and implement its own HGR line styles.
 
+## Asynchronous rendering and decluttering (v0.5)
+
+A single pthread handles map requests, forward/reverse searches and drawing
+into an unpublished pixmap; the main thread exclusively handles user events
+and copies the latest completed pixmap to the window. XInitThreads is called
+before XOpenDisplay, and the two threads have independent GCs. A new job
+invalidates previous results by generation number, discards queued obsolete
+jobs, interrupts the obsolete socket with shutdown(), and cooperatively
+checks for cancellation in the decoder. It does not forcibly terminate a
+thread during an Xlib call. The server also checks for disconnected clients
+while compiling geometry; keep TCP open in both directions until the reply.
+A pending Xlib round trip, DNS/connect or already-started HTTP request may
+take time to finish. Quit waits for the worker to exit. The previous complete
+map remains visible until the new one is ready. Filtering the same viewport
+still uses cached display-list bytes, absent an interrupted initial fetch.
+
+The server progressively excludes classes by horizontal ground metres/pixel:
+
+| Class | Visible when m/px is below |
+|---|---:|
+| Parking aisles | 5 |
+| Paths | 7 (HGR: 3) |
+| Service roads | 12 |
+| Parks | 22 |
+| Local streets | 30 |
+| Waterways | 80 |
+| Tertiary roads, rail | 100 |
+| Primary and secondary roads | 300 |
+| Motorways/trunk highways | Always |
+
+Water and park outlines shorter than four screen pixels are suppressed at
+12 m/px and above. Existing client-side feature toggles still work for
+features sent by the server. These are deliberately simple thresholds to tune
+with real-world maps. At the widest levels only major highways remain.
+
 ## Testing
 
     make test
@@ -195,7 +319,9 @@ Manual smoke test without X or OSM:
     ./mapdump
     ./mapdump --hgr
 
-Test results at delivery: all six tests passed, including v1/v2/v3 decoding,
+Test results at delivery: all eight tests passed, including Nominatim mock
+HTTP integration, cached and rate-limited forward/reverse lookups, zoom decluttering, disabled search, error
+handling and the real compiled C search decoder, including v1/v2/v3 decoding,
 service/parking classification, client-side filtering of styled labels and
 geometry, server-side angle generation and bitmap rotation at 0, 45, 90, 180
 and 270 degrees. C headless code also compiled
@@ -203,7 +329,7 @@ with GCC -std=c89 -pedantic. The build environment lacks X11 development headers
 and osmium, so graphical compilation/runtime and PBF ingestion remain to be
 tested on your machine; the XML importer and network path were exercised.
 
-## Deliberate limitations of version 0.3
+## Deliberate limitations of version 0.5
 
 - Ways only; no relations/multipolygons, polygons with holes, filled areas,
   buildings, or point features. Parks and water areas are outlines.
@@ -212,9 +338,11 @@ tested on your machine; the XML importer and network path were exercised.
 - Simple straight-segment labels with optional rotation; no curved text or Unicode.
 - For rotated X11 labels each nonzero angle causes an XGetImage round trip.
   This has not been benchmarked on a 486; glyph-mask caching could improve it.
-- Map refresh is synchronous; no real-time drag animation or caching.
+- Cooperative background map fetching/rendering; no real-time drag animation.
+  Actual X11 thread behaviour and performance need testing on the target.
 - Local/regional Web Mercator maps; no antimeridian wrapping or polar maps.
-- No geocoding/routing yet. Nothing is fetched from public tile servers.
+- Optional forward and reverse online geocoding; no routing yet. Nothing is
+  fetched from public tile servers.
 - There is no Apple II client yet; HGR is a real server output profile
   intended to keep future implementation simple.
 

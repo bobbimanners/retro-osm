@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
-"""RetroMap v0.3: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.5: compile OSM ways into a compact screen-space display list."""
 import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import urllib.parse
+import urllib.request
+import urllib.error
+import unicodedata
 import math
 import re
 import socketserver
+import select
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -209,7 +219,7 @@ def paths(points, w, h):
         yield run
 
 
-def compile_map(data, lat, lon, span, w, h, profile):
+def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
     scale = span / math.cos(math.radians(lat)) / w
@@ -217,16 +227,23 @@ def compile_map(data, lat, lon, span, w, h, profile):
     x1,y0 = x0+scale*w,y1-scale*h
     # Rough screen-scale level of detail; tune with actual cartography later.
     mpp = span/w
-    allowed = {MOTORWAY, MAIN, WATER}
+    allowed = {MOTORWAY}
+    if mpp < 300: allowed.add(MAIN)
     if mpp < 100: allowed.update((SECONDARY, RAIL))
-    if mpp < 30: allowed.update((LOCAL, PARK, SERVICE, PARKING))
+    if mpp < 80: allowed.add(WATER)
+    if mpp < 30: allowed.add(LOCAL)
+    if mpp < 22: allowed.add(PARK)
+    if mpp < 12: allowed.add(SERVICE)
+    if mpp < 5: allowed.add(PARKING)
     if mpp < 7: allowed.add(PATH)
     if profile == "HGR" and mpp >= 3: allowed.discard(PATH)
     extended = profile in FILTER_PROFILES
     def wire_style(kind):
         return LOCAL if not extended and kind in (SERVICE,PARKING) else kind
     groups = []
-    for kind,name,geometry in data.query(x0,y0,x1,y1):
+    for index,(kind,name,geometry) in enumerate(data.query(x0,y0,x1,y1)):
+        if cancelled and index%128==0 and cancelled():
+            return None
         if kind not in allowed:
             continue
         screen = [((x-x0)/scale,(y1-y)/scale) for x,y in geometry]
@@ -235,18 +252,25 @@ def compile_map(data, lat, lon, span, w, h, profile):
             for start in range(0,len(pts)-1,254):
                 part=pts[start:start+255]
                 length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(part,part[1:]))
+                # Suppress tiny non-road outlines at progressively wider scales.
+                if kind in (WATER,PARK) and mpp>=12 and length<4:
+                    continue
                 groups.append((kind,name,part,length))
     # Prefer major features when the display list budget is exceeded.
     budget = 8192 if profile == "HGR" else MAX_PAYLOAD
     selected=[]
     used=1
-    for g in sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3])):
+    for index,g in enumerate(sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3]))):
+        if cancelled and index%128==0 and cancelled():
+            return None
         size=3+4*len(g[2])
         if used+size<=budget:
             selected.append(g)
             used+=size
     out=bytearray()
-    for kind,name,pts,length in sorted(selected,key=lambda g:PRIORITY[g[0]]):
+    for index,(kind,name,pts,length) in enumerate(sorted(selected,key=lambda g:PRIORITY[g[0]])):
+        if cancelled and index%128==0 and cancelled():
+            return None
         out.extend((POLYLINE,wire_style(kind),len(pts)))
         for x,y in pts:
             out.extend(struct.pack("<HH",x,y))
@@ -307,13 +331,134 @@ def compile_map(data, lat, lon, span, w, h, profile):
     return bytes(out)
 
 
+# Optional Nominatim proxy. No provider is enabled unless explicitly configured.
+# Single-threaded TCPServer serializes all lookups from all clients.
+class Geocoder:
+    def __init__(self, url, cache, contact="", countries="", reverse_url=None):
+        parsed=urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http","https") or not parsed.netloc or parsed.fragment or parsed.query:
+            raise ValueError("Nominatim URL must be a complete HTTP(S) search endpoint without query")
+        self.url=url
+        self.reverse_url=reverse_url or (url.rstrip("/")[:-len("/search")]+"/reverse" if url.rstrip("/").endswith("/search") else None)
+        if self.reverse_url:
+            r=urllib.parse.urlsplit(self.reverse_url)
+            if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
+                raise ValueError("invalid Nominatim reverse URL")
+        self.countries=countries
+        self.agent="RetroMap/0.5 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.last_end=None
+        if cache != ":memory:":
+            path=Path(cache).expanduser()
+            path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            fd=os.open(str(path),os.O_CREAT|os.O_RDWR,0o600)
+            os.close(fd)
+            cache=str(path)
+        self.db=sqlite3.connect(cache)
+        self.db.execute("CREATE TABLE IF NOT EXISTS search_cache (key TEXT PRIMARY KEY, result TEXT NOT NULL)")
+        self.db.commit()
+
+    def fetch(self, key_parts, url, params, convert):
+        key=hashlib.sha256(json.dumps(key_parts).encode()).hexdigest()
+        row=self.db.execute("SELECT result FROM search_cache WHERE key=?",(key,)).fetchone()
+        if row is not None:
+            return json.loads(row[0])
+        if self.last_end is not None:
+            delay=1.1-(time.monotonic()-self.last_end)
+            if delay>0: time.sleep(delay)
+        req=urllib.request.Request(url+"?"+urllib.parse.urlencode(params),
+                                   headers={"User-Agent":self.agent,"Accept":"application/json"})
+        print("Nominatim lookup in progress...",flush=True)
+        try:
+            with urllib.request.urlopen(req,timeout=8) as response:
+                raw=response.read(1024*1024+1)
+            if len(raw)>1024*1024: raise ValueError("oversized response")
+            rows=convert(json.loads(raw))
+        except urllib.error.HTTPError as e:
+            raise ValueError("Nominatim HTTP %d; try later"%e.code) from None
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError):
+            raise ValueError("Nominatim unavailable or invalid response") from None
+        finally:
+            self.last_end=time.monotonic()
+        self.db.execute("INSERT OR REPLACE INTO search_cache VALUES(?,?)",(key,json.dumps(rows)))
+        self.db.commit()
+        return rows
+
+    @staticmethod
+    def label(item):
+        label=unicodedata.normalize("NFKD",str(item.get("display_name","")))
+        label=" ".join(label.encode("ascii","ignore").decode().split())[:240]
+        return "".join(c for c in label if 32<=ord(c)<127) or "Unnamed result"
+
+    def search(self, query):
+        query=" ".join(query.split())
+        if not query or len(query.encode("utf-8"))>240:
+            raise ValueError("enter a nonempty search of at most 240 bytes")
+        params={"q":query,"format":"jsonv2","limit":5,"accept-language":"en"}
+        if self.countries: params["countrycodes"]=self.countries
+        def convert(result):
+            if not isinstance(result,list): raise ValueError("unexpected response")
+            rows=[]
+            for item in result[:5]:
+                lat,lon=float(item["lat"]),float(item["lon"])
+                if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180): continue
+                span=1000
+                try:
+                    south,north,west,east=map(float,item["boundingbox"])
+                    if all(math.isfinite(v) for v in (south,north,west,east)):
+                        span=int(max(500,min(1000000,1.5*max(
+                            abs(east-west)*111320*math.cos(math.radians(lat)),
+                            abs(north-south)*111320*1.5))))
+                except (KeyError,ValueError,TypeError,OverflowError):
+                    pass
+                rows.append([lat,lon,span,self.label(item)])
+            return rows
+        return self.fetch([self.url,self.countries,query.casefold()],self.url,params,convert)
+
+    def reverse(self, lat, lon):
+        if not self.reverse_url:
+            raise ValueError("Reverse endpoint not configured")
+        if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180):
+            raise ValueError("invalid coordinates")
+        # Roughly metre-level precision; identical lookups share the cache.
+        a,b="%.5f"%lat,"%.5f"%lon
+        params={"lat":a,"lon":b,"format":"jsonv2","zoom":18,"accept-language":"en"}
+        def convert(result):
+            if not isinstance(result,dict): raise ValueError("unexpected response")
+            return self.label(result) if result.get("display_name") else ""
+        return self.fetch(["reverse",self.reverse_url,a,b],self.reverse_url,params,convert)
+
+
 class Handler(socketserver.StreamRequestHandler):
+    def disconnected(self):
+        # A cancelled TCP client shuts down the socket; abandon obsolete work.
+        try:
+            ready,_,_=select.select([self.connection],[],[],0)
+            return bool(ready and not self.connection.recv(1,socket.MSG_PEEK))
+        except OSError:
+            return True
+
     def handle(self):
         self.connection.settimeout(15)
         try:
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"REVERSE "):
+                if self.server.geocoder is None:
+                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                _,a,b=line.decode("ascii").split()
+                label=self.server.geocoder.reverse(float(a),float(b))
+                self.wfile.write(("ADDRESS "+label+"\n").encode("ascii"))
+                return
+            if line.startswith(b"FIND "):
+                if self.server.geocoder is None:
+                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                rows=self.server.geocoder.search(line[5:].decode("utf-8").strip())
+                reply="FOUND %d\n"%len(rows)
+                for lat,lon,span,label in rows:
+                    reply+="%.8f\t%.8f\t%d\t%s\n"%(lat,lon,span,label)
+                self.wfile.write(reply.encode("ascii"))
+                return
             cmd,lat,lon,span,w,h,profile=line.decode("ascii").split()
             lat,lon,span=float(lat),float(lon),float(span)
             w,h=int(w),int(h)
@@ -321,11 +466,18 @@ class Handler(socketserver.StreamRequestHandler):
                 raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR")
             if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
                 raise ValueError("invalid viewport")
-            payload=compile_map(self.server.map,lat,lon,span,w,h,profile)
+            payload=compile_map(self.server.map,lat,lon,span,w,h,profile,self.disconnected)
+            if payload is None:
+                return
             self.wfile.write(("OK %d %d\n"%(3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1),len(payload))).encode("ascii")+payload)
             print("%s %.5f %.5f %.0fm %dx%d %s: %d bytes"%(self.client_address[0],lat,lon,span,w,h,profile,len(payload)),flush=True)
         except (ValueError, UnicodeError) as e:
-            self.wfile.write(("ERR "+str(e)+"\n").encode("ascii","replace"))
+            try:
+                self.wfile.write(("ERR "+str(e)+"\n").encode("ascii","replace"))
+            except OSError:
+                pass
+        except OSError:
+            pass
 
 
 class Server(socketserver.TCPServer):
@@ -338,12 +490,19 @@ def main():
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--nominatim-url",help="Explicitly enable a Nominatim search endpoint (see README policy)")
+    p.add_argument("--nominatim-reverse-url",help="Override reverse endpoint (normally inferred from /search)")
+    p.add_argument("--nominatim-contact",default="",help="Optional contact in identifying HTTP User-Agent")
+    p.add_argument("--nominatim-countries",default="",help="Optional countrycodes filter, e.g. ca")
+    p.add_argument("--search-cache",default="~/.cache/retromap/nominatim.sqlite3",help="Persistent geocoding cache")
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
     data=demo() if args.demo else load(args.file)
     with Server((args.bind,args.port),Handler) as server:
         server.map=data
+        server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
+        print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
         print("RetroMap listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()

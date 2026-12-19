@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Offline end-to-end test: XML importer -> TCP server -> C display-list decoder."""
 import io
+import http.server
+import json
+import threading
+import urllib.parse
 import os
 import socket
 import struct
@@ -89,16 +93,28 @@ class TestMap(unittest.TestCase):
         self.assertEqual(m.style({"highway":"service","service":"parking_aisle"}),m.PARKING)
         self.assertEqual(m.style({"highway":"service","service":"driveway"}),m.SERVICE)
         data=m.demo()
-        p=m.compile_map(data,43.75,-79.58,4000,800,578,"X11F")
-        records=parse(p,800,578)
+        p=m.compile_map(data,43.75,-79.58,4000,1000,700,"X11F")
+        records=parse(p,1000,700)
         self.assertTrue(any(r[0]==m.PARKING for r in records))
         self.assertTrue(any(r[0]==m.SERVICE for r in records))
         self.assertTrue(any(r[0]=="styled" for r in records))
-        old=parse(m.compile_map(data,43.75,-79.58,4000,800,578,"X11R"),800,578)
+        old=parse(m.compile_map(data,43.75,-79.58,4000,1000,700,"X11R"),1000,700)
         self.assertFalse(any(r[0] in (m.SERVICE,m.PARKING,"styled") for r in old))
-        flat=parse(m.compile_map(data,43.75,-79.58,4000,800,578,"X11FL"),800,578)
+        flat=parse(m.compile_map(data,43.75,-79.58,4000,1000,700,"X11FL"),1000,700)
         self.assertTrue(any(r[0]=="styled" for r in flat))
         self.assertTrue(all(r[2]==0 for r in flat if r[0]=="styled"))
+
+    def test_zoom_declutter(self):
+        data=m.demo()
+        detail=parse(m.compile_map(data,43.75,-79.58,4000,1000,700,"X11F"),1000,700)
+        medium=parse(m.compile_map(data,43.75,-79.58,10000,800,578,"X11F"),800,578)
+        wide=parse(m.compile_map(data,43.75,-79.58,80000,800,578,"X11F"),800,578)
+        regional=parse(m.compile_map(data,43.75,-79.58,300000,800,578,"X11F"),800,578)
+        self.assertTrue(any(r[0]==m.PARKING for r in detail))
+        self.assertFalse(any(r[0] in (m.PARKING,m.SERVICE,m.PATH) for r in medium))
+        self.assertFalse(any(r[0] in (m.WATER,m.RAIL,m.LOCAL,m.PARK) for r in wide))
+        self.assertTrue(all(r[0]==m.MOTORWAY for r in regional))
+        self.assertIsNone(m.compile_map(data,43.75,-79.58,4000,1000,700,"X11F",lambda: True))
 
     def test_budget_and_lod(self):
         data=m.demo()
@@ -113,6 +129,89 @@ class TestMap(unittest.TestCase):
         payload=m.compile_map(data,0,0,10000,280,192,"HGR")
         self.assertLessEqual(len(payload),8192)
         self.assertTrue(parse(payload,280,192))
+
+    def test_nominatim_proxy(self):
+        # Local mock: exercises HTTP, caching, ASCII wire protocol and real C client.
+        seen=[]
+        class Mock(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                seen.append((time.monotonic(),params,self.headers.get("User-Agent")))
+                if self.path.startswith("/reverse?"):
+                    body=json.dumps({"display_name":"Test Avenue, Toronto, Canada"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length",str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if params["q"]==["Failure"]:
+                    self.send_error(429)
+                    return
+                result=[] if params["q"]==["Missing"] else [{
+                    "lat":"43.75","lon":"-79.58",
+                    "display_name":"Test Café, Toronto\nCanada",
+                    "boundingbox":["43.7499","43.7501","-79.5802","-79.5798"]
+                }]
+                body=json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self,*args): pass
+        httpd=http.server.HTTPServer(("127.0.0.1",0),Mock)
+        thread=threading.Thread(target=httpd.serve_forever,daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as tmp:
+            cache=os.path.join(tmp,"lookup.sqlite3")
+            url="http://127.0.0.1:%d/search"%httpd.server_address[1]
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1",0))
+                port=sock.getsockname()[1]
+            p=subprocess.Popen([sys.executable,os.path.join(HERE,"mapserver.py"),"--demo","--port",str(port),
+                                "--nominatim-url",url,"--nominatim-countries","ca","--search-cache",cache],
+                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            try:
+                for _ in range(100):
+                    if p.poll() is not None: self.fail("server stopped: "+p.stdout.read())
+                    try:
+                        with socket.create_connection(("127.0.0.1",port),timeout=.1): pass
+                        break
+                    except OSError: time.sleep(.03)
+                cmd=[os.path.join(HERE,"mapdump"),"-p",str(port),"--find"]
+                result=subprocess.check_output(cmd+["Test Cafe"],text=True)
+                self.assertIn("43.75000000 -79.58000000 500 m Test Cafe, Toronto Canada",result)
+                self.assertEqual(result,subprocess.check_output(cmd+["test cafe"],text=True))
+                self.assertEqual(len(seen),1)
+                self.assertEqual(seen[0][1]["countrycodes"],["ca"])
+                self.assertIn("RetroMap/0.5",seen[0][2])
+                self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
+                self.assertGreaterEqual(seen[1][0]-seen[0][0],1.0)
+                failure=subprocess.run(cmd+["Failure"],capture_output=True,text=True)
+                self.assertNotEqual(failure.returncode,0)
+                self.assertIn("HTTP 429",failure.stderr)
+                self.assertEqual(len(seen),3)
+                rev=[os.path.join(HERE,"mapdump"),"-p",str(port),"--reverse","43.75","-79.58"]
+                address=subprocess.check_output(rev,text=True)
+                self.assertIn("Test Avenue, Toronto, Canada",address)
+                self.assertEqual(address,subprocess.check_output(rev,text=True))
+                self.assertEqual(len(seen),4)
+                self.assertGreaterEqual(seen[3][0]-seen[2][0],1.0)
+                self.assertEqual(seen[3][1]["lat"],["43.75000"])
+                # Cache survives a fresh Geocoder instance without HTTP.
+                geo=m.Geocoder(url,cache,countries="ca")
+                self.assertEqual(geo.search("Test Cafe")[0][3],"Test Cafe, Toronto Canada")
+                self.assertEqual(geo.search("Missing"),[])
+                self.assertEqual(geo.reverse(43.75,-79.58),"Test Avenue, Toronto, Canada")
+                self.assertEqual(len(seen),4)
+                geo.db.close()
+            finally:
+                p.terminate()
+                p.wait(timeout=5)
+                p.stdout.close()
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=2)
 
     def test_network_and_c_decoder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -135,6 +234,9 @@ class TestMap(unittest.TestCase):
                     print(output.strip())
                     self.assertRegex(output,r"\d+ bytes, [1-9]\d* polylines")
                     if flag=="--dump": self.assertRegex(output,r"\([1-9]\d* angle-coded\)")
+                disabled=subprocess.run([os.path.join(HERE,"mapdump"),"-p",str(port),"--find","Test"],capture_output=True,text=True)
+                self.assertNotEqual(disabled.returncode,0)
+                self.assertIn("Search disabled",disabled.stderr)
                 original=subprocess.check_output([os.path.join(HERE,"mapdump"),"-p",str(port),"-s","1000"],text=True)
                 hidden=subprocess.check_output([os.path.join(HERE,"mapdump"),"-p",str(port),"-s","1000","--hide","57"],text=True)
                 self.assertEqual(original.splitlines()[0],hidden.splitlines()[0])

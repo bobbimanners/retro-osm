@@ -6,7 +6,7 @@ X11LIB = -lX11
 all: retromap
 
 retromap: mapclient.c
-	$(CC) $(CFLAGS) $(X11INC) -o $@ mapclient.c $(X11LIB) -lm
+	$(CC) $(CFLAGS) $(X11INC) -o $@ mapclient.c $(X11LIB) -lm -pthread
 
 # Build and exercise the network protocol without X11 headers/libraries.
 mapdump: mapclient.c
