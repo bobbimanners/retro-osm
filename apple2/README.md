@@ -1,4 +1,4 @@
-# RetroMap A2 0.2 (experimental)
+# RetroMap A2 0.3 (experimental)
 
 Targets an enhanced Apple //e with 128 KiB RAM, ProDOS 8 2.4.x, a
 Uthernet-II card (W5100), and a monitor set to monochrome. This is
@@ -33,7 +33,7 @@ The //gs SHR backend is a future extension.
 5. Copy the executable to a ProDOS volume as a SYS ($FF) file and
    launch it as a system program.
 
-Start the version 0.8 server on your modern machine first:
+Start the version 0.9 server on your modern machine first:
 
     python3 mapserver.py --demo --bind 0.0.0.0
 
@@ -52,18 +52,39 @@ drawing/copying progress on the 40-column text screen.
 * 1-8: toggle parks, water, paths, rail, local roads, tertiary roads,
   primary/secondary roads and motorways respectively
 * B: labels; A: restore all features
+* F or /: find a place or address, then 1-5 to select a result
 * R or Space: refresh
 * ?: help, current centre and scale
 * Escape during fetch: cancel; Q or Escape at the map: exit
 
 Feature suppression occurs while decoding; a toggle re-fetches the
 display list rather than caching it. Bitmap labels respect the class
-toggle. No search/reverse geocoding yet. DHCP obtains an address,
+toggle. Search is supported; reverse geocoding is not implemented in
+the Apple II UI yet. DHCP obtains an address,
 subnet mask, gateway and DNS resolver at startup; no lease renewal
 during the session. DNS supports unicast IPv4 A answers (not mDNS,
 IPv6, or TCP fallback). Numeric IPv4 avoids DNS altogether. Network
 setup resets the W5100, so it is not shared with another network stack.
 Use a unique MAC for each client; the sample MAC is locally administered.
+
+## Search
+
+Press F (or /) in map mode. Type up to 76 characters, using the left
+arrow/backspace to correct mistakes, and Return to submit. Enter the
+town/city along with a street if needed. A 40-column screen lists up to
+five matches over two rows each; select 1-5, or Escape to return to the
+same map. The selected position and recommended map width come from
+the server; no floating point is used on the Apple II.
+
+The server must have Nominatim enabled, as with the X11 client. See
+the root README for provider configuration and usage policy. The Apple
+II command is `A2FIND query\n`, yielding `FOUND n\n` and n lines
+of `lat_e6 lon_e6 span label\n` (ASCII labels of at most 78
+characters). It shares server caching and rate limiting with FIND.
+
+The search uses existing command/header/receive buffers and a 60-byte
+automatic coordinate array, so it does not overwrite the displayed
+map or require a new large BSS allocation.
 
 ## Rendering and memory
 
@@ -122,7 +143,8 @@ add a 320x200 colour backend and a server profile/viewport variant.
 
 Run `make test` here with a native C compiler to check pixel
 addressing and wire decoding. The top-level `make test` also tests
-the server and the new A2MAP2 exchange. Native tests also cover
+the server and the new A2MAP2 exchange. Native tests also cover the search text UI with mocked keyboard and
+fragmented server responses, plus
 config parsing, DHCP packet fields, DNS compressed-name bounds, bitmap
 labels and major-road continuity. These tests do not emulate
 the W5100, Apple II soft switches, ProDOS loading or the actual 6502

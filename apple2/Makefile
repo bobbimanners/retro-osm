@@ -2,7 +2,6 @@ MOS_CC = mos-apple2-clang
 HOSTCC = cc
 CFLAGS = -Oz -flto -Wall -Wextra
 LDFLAGS = -Wl,-Map,retromap.map,-T,dhgr.ld
-all: RETROMAP.SYSTEM
 
 all: RETROMAP.SYSTEM
 	mv RETROMAP.SYSTEM RETROMAP.SYSTEM\#FF2000
@@ -17,8 +16,11 @@ coretest: coretest.c mapcore.c mapcore.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ coretest.c mapcore.c
 nettest: nettest.c w5100.c config.c config.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ nettest.c config.c
-test: coretest nettest
+searchtest: searchtest.c retromap.c mapcore.c mapcore.h config.h w5100.h
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ searchtest.c mapcore.c
+test: coretest nettest searchtest
 	./coretest
 	./nettest
+	./searchtest
 clean:
-	rm -f RETROMAP.SYSTEM RETROMAP.SYSTEM.elf retromap.map coretest nettest
+	rm -f RETROMAP.SYSTEM RETROMAP.SYSTEM.elf retromap.map coretest nettest searchtest

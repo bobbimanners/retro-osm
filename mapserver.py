@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.8: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.9: compile OSM ways into a compact screen-space display list."""
 import argparse
 import a2font
 import hashlib
@@ -486,7 +486,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.8 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.9 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -621,6 +621,17 @@ class Handler(socketserver.StreamRequestHandler):
                 label=self.server.geocoder.reverse(float(a),float(b))
                 self.wfile.write(("ADDRESS "+label+"\n").encode("ascii"))
                 return
+            if line.startswith(b"A2FIND "):
+                if self.server.geocoder is None:
+                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                rows=self.server.geocoder.search(line[7:].decode("ascii").strip())
+                # Same cached lookup as FIND, integer microdegrees and short
+                # two-line labels for a 40-column machine.
+                reply="FOUND %d\n"%len(rows)
+                for lat,lon,span,label in rows:
+                    reply+="%d %d %d %s\n"%(max(-85051128,min(85051128,round(lat*1e6))),round(lon*1e6),span,label[:78])
+                self.wfile.write(reply.encode("ascii"))
+                return
             if line.startswith(b"FIND "):
                 if self.server.geocoder is None:
                     raise ValueError("Search disabled on server; configure --nominatim-url")
@@ -674,7 +685,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.8 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.9 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -240,10 +240,21 @@ class TestMap(unittest.TestCase):
                 result=subprocess.check_output(cmd+["Test Cafe"],text=True)
                 self.assertIn("43.75000000 -79.58000000 500 m Test Cafe, Toronto Canada",result)
                 self.assertEqual(result,subprocess.check_output(cmd+["test cafe"],text=True))
+                # Apple II uses the same cached result, but integer coordinates
+                # and a bounded 40-column label.
+                with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
+                    sock.sendall(b"A2FIND TEST CAFE\n")
+                    with sock.makefile("rb") as f:
+                        self.assertEqual(f.readline(),b"FOUND 1\n")
+                        self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.8",seen[0][2])
+                self.assertIn("RetroMap/0.9",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
+                with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
+                    sock.sendall(b"A2FIND Missing\n")
+                    with sock.makefile("rb") as f:
+                        self.assertEqual(f.readline(),b"FOUND 0\n")
                 self.assertGreaterEqual(seen[1][0]-seen[0][0],1.0)
                 failure=subprocess.run(cmd+["Failure"],capture_output=True,text=True)
                 self.assertNotEqual(failure.returncode,0)
