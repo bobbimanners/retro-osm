@@ -116,6 +116,36 @@ class TestMap(unittest.TestCase):
         self.assertTrue(all(r[0]==m.MOTORWAY for r in regional))
         self.assertIsNone(m.compile_map(data,43.75,-79.58,4000,1000,700,"X11F",lambda: True))
 
+    def test_water_generalization(self):
+        self.assertEqual(m.style({"waterway":"ditch"}),m.WATER_DRAIN)
+        self.assertEqual(m.style({"waterway":"drain"}),m.WATER_DRAIN)
+        self.assertEqual(m.style({"waterway":"stream"}),m.WATER)
+        self.assertEqual(m.style({"natural":"water","water":"stream"}),m.WATER)
+        self.assertEqual(m.style({"waterway":"river"}),m.WATER_RIVER)
+        self.assertEqual(m.style({"natural":"water","water":"lake"}),m.WATER_AREA)
+        self.assertEqual(m.style({"waterway":"riverbank"}),m.WATER_AREA)
+        self.assertEqual(m.style({"natural":"coastline"}),m.WATER_COAST)
+        data=m.Map()
+        def rect(x0,y0,x1,y1):
+            return [(x0,y0),(x1,y0),(x1,y1),(x0,y1),(x0,y0)]
+        data.add(m.WATER_DRAIN,"Drain",[(-800,-100),(800,-100)])
+        data.add(m.WATER,"Creek",[(-800,-200),(800,-200)])
+        data.add(m.WATER_RIVER,"River",[(-800,0),(800,0)])
+        data.add(m.WATER_AREA,"Pond",rect(-20,100,20,140))
+        data.add(m.WATER_AREA,"Narrow strip",rect(-800,-304,800,-300))
+        data.add(m.WATER_AREA,"Large Lake",rect(-100000,-50000,100000,50000))
+        def water_at(mpp,profile="X11F"):
+            rows=parse(m.compile_map(data,0,0,mpp*1000,1000,600,profile),1000,600)
+            self.assertTrue(all(r[0]==m.WATER for r in rows),rows)
+            return rows
+        self.assertEqual(len(water_at(2)),5)
+        self.assertEqual(len(water_at(12)),1) # only river
+        self.assertEqual(len(water_at(70)),0) # lake shore outside view
+        self.assertEqual(len(water_at(500)),1) # large lake persists
+        self.assertEqual(len(water_at(500,"HGR")),1) # original style ID
+        self.assertEqual(m.simplify_screen([(0,0),(1,1),(2,0),(3,0)],1.1),[(0,0),(3,0)])
+        self.assertEqual(m.simplify_screen([(0,0),(1,5),(2,0)],0.9),[(0,0),(1,5),(2,0)])
+
     def test_budget_and_lod(self):
         data=m.demo()
         for profile,w,h in (("X11",800,578),("X11R",800,578),("X11F",800,578),("HGR",280,192),("SHR",320,200)):
@@ -184,7 +214,7 @@ class TestMap(unittest.TestCase):
                 self.assertEqual(result,subprocess.check_output(cmd+["test cafe"],text=True))
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.5",seen[0][2])
+                self.assertIn("RetroMap/0.6",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 self.assertGreaterEqual(seen[1][0]-seen[0][0],1.0)
                 failure=subprocess.run(cmd+["Failure"],capture_output=True,text=True)

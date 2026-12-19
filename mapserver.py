@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.5: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.6: compile OSM ways into a compact screen-space display list."""
 import argparse
 import hashlib
 import json
@@ -26,8 +26,14 @@ MAX_LAT = 85.05112878
 END, POLYLINE, TEXT, ROTEXT, STYLED_TEXT = 0, 1, 2, 3, 4
 # Style IDs (in draw order). Stroke widths/colors belong to the renderer.
 PARK, WATER, PATH, RAIL, LOCAL, SECONDARY, MAIN, MOTORWAY, SERVICE, PARKING = range(1, 11)
-# This governs layering and budget priority independently of wire style IDs.
-PRIORITY = {k:i for i,k in enumerate((PARK,WATER,PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY))}
+# Internal hydrology classes; all map to the existing wire style WATER (2).
+WATER_DRAIN, WATER_RIVER, WATER_AREA, WATER_COAST = range(11,15)
+WATER_KINDS = {WATER,WATER_DRAIN,WATER_RIVER,WATER_AREA,WATER_COAST}
+# Draw and budget priority independent of wire style IDs.
+PRIORITY = {k:i for i,k in enumerate((PARK,WATER_DRAIN,WATER,WATER_RIVER,WATER_AREA,WATER_COAST,
+                                     PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY))}
+# Max ground metres per pixel for linear water features.
+WATER_LIMITS = {WATER_DRAIN:3, WATER:10, WATER_RIVER:60}
 FILTER_PROFILES = ("X11F", "X11FL")
 NAMES = ("park", "water", "path", "rail", "local", "secondary", "main", "motorway", "service", "parking")
 MAX_PAYLOAD = 4 * 1024 * 1024
@@ -56,8 +62,20 @@ def style(tags):
         return PATH
     if tags.get("railway") in ("rail", "light_rail", "tram", "subway"):
         return RAIL
-    if tags.get("waterway") in ("river", "stream", "canal", "drain") or tags.get("natural") == "water":
+    waterway=tags.get("waterway","")
+    water=tags.get("water","")
+    natural=tags.get("natural","")
+    if natural=="coastline":
+        return WATER_COAST
+    # A narrow stream polygon should not evade the stream cutoff.
+    if waterway in ("drain","ditch") or water in ("drain","ditch"):
+        return WATER_DRAIN
+    if waterway=="stream" or water=="stream":
         return WATER
+    if natural=="water" or waterway=="riverbank" or tags.get("landuse")=="reservoir":
+        return WATER_AREA
+    if waterway in ("river","canal"):
+        return WATER_RIVER
     if tags.get("leisure") == "park" or tags.get("landuse") in ("forest", "grass", "recreation_ground"):
         return PARK
     return None
@@ -74,7 +92,14 @@ class Map:
             return
         xs, ys = zip(*points)
         i = len(self.features)
-        self.features.append((kind, name, points))
+        area=extent=0.0
+        if kind==WATER_AREA and len(points)>=4 and points[0]==points[-1]:
+            # Shift the origin for numerical stability (Web Mercator metres).
+            ox,oy=points[0]
+            area=abs(sum((a[0]-ox)*(b[1]-oy)-(a[1]-oy)*(b[0]-ox)
+                         for a,b in zip(points,points[1:])))*0.5
+            extent=max(max(xs)-min(xs),max(ys)-min(ys))
+        self.features.append((kind, name, points, area, extent))
         self.db.execute("INSERT INTO bounds VALUES(?,?,?,?,?)", (i,min(xs),max(xs),min(ys),max(ys)))
 
     def query(self, x0, y0, x1, y1):
@@ -219,6 +244,32 @@ def paths(points, w, h):
         yield run
 
 
+def simplify_screen(points, tolerance):
+    """Iterative Douglas-Peucker, preserving endpoints and viewport clipping."""
+    if len(points)<=2:
+        return points
+    keep={0,len(points)-1}
+    stack=[(0,len(points)-1)]
+    tol2=tolerance*tolerance
+    while stack:
+        lo,hi=stack.pop()
+        ax,ay=points[lo]
+        bx,by=points[hi]
+        dx,dy=bx-ax,by-ay
+        length2=dx*dx+dy*dy
+        furthest,best=-1,tol2
+        for i in range(lo+1,hi):
+            x,y=points[i][0]-ax,points[i][1]-ay
+            t=max(0,min(1,(x*dx+y*dy)/length2)) if length2 else 0
+            dist=(x-t*dx)**2+(y-t*dy)**2
+            if dist>best:
+                furthest,best=i,dist
+        if furthest>=0:
+            keep.add(furthest)
+            stack.extend(((lo,furthest),(furthest,hi)))
+    return [points[i] for i in sorted(keep)]
+
+
 def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
@@ -230,7 +281,8 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     allowed = {MOTORWAY}
     if mpp < 300: allowed.add(MAIN)
     if mpp < 100: allowed.update((SECONDARY, RAIL))
-    if mpp < 80: allowed.add(WATER)
+    allowed.update((WATER_AREA,WATER_COAST))
+    allowed.update(kind for kind,limit in WATER_LIMITS.items() if mpp<limit)
     if mpp < 30: allowed.add(LOCAL)
     if mpp < 22: allowed.add(PARK)
     if mpp < 12: allowed.add(SERVICE)
@@ -239,21 +291,29 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     if profile == "HGR" and mpp >= 3: allowed.discard(PATH)
     extended = profile in FILTER_PROFILES
     def wire_style(kind):
+        if kind in WATER_KINDS: return WATER
         return LOCAL if not extended and kind in (SERVICE,PARKING) else kind
     groups = []
-    for index,(kind,name,geometry) in enumerate(data.query(x0,y0,x1,y1)):
+    for index,(kind,name,geometry,area,extent) in enumerate(data.query(x0,y0,x1,y1)):
         if cancelled and index%128==0 and cancelled():
             return None
         if kind not in allowed:
             continue
+        if kind==WATER_AREA and mpp>=8:
+            # At broader zooms, retain only water bodies with an appreciable
+            # area and effective width on screen. A long narrow strip is not a lake.
+            if area<16*scale*scale or area<1.5*extent*scale:
+                continue
         screen = [((x-x0)/scale,(y1-y)/scale) for x,y in geometry]
         for pts in paths(screen,w,h):
+            if kind in WATER_KINDS and mpp>=12:
+                pts=simplify_screen(pts,0.9)
             # Sample very long polylines in bounded chunks, retaining endpoints.
             for start in range(0,len(pts)-1,254):
                 part=pts[start:start+255]
                 length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(part,part[1:]))
                 # Suppress tiny non-road outlines at progressively wider scales.
-                if kind in (WATER,PARK) and mpp>=12 and length<4:
+                if (kind in WATER_KINDS or kind==PARK) and mpp>=12 and length<4:
                     continue
                 groups.append((kind,name,part,length))
     # Prefer major features when the display list budget is exceeded.
@@ -281,7 +341,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     charw, charh = (5,7) if profile=="HGR" else (7,13)
     if mpp < 45:
         for kind,name,pts,length in sorted(selected,key=lambda g:(-PRIORITY[g[0]],-g[3])):
-            if not name or name in names or kind < LOCAL or len(boxes)>=max_labels:
+            if not name or name in names or kind in WATER_KINDS or kind < LOCAL or len(boxes)>=max_labels:
                 continue
             raw=name.encode("ascii","replace")[:63]
             tw=len(raw)*charw
@@ -345,7 +405,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.5 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.6 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -503,7 +563,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.6 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

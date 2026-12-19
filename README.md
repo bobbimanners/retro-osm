@@ -1,4 +1,4 @@
-# RetroMap 0.5
+# RetroMap 0.6 (server; client unchanged from 0.5)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -7,6 +7,9 @@ HTTP or JSON. All projection, clipping, feature selection and label placement
 are server-side.
 
 ## Quick start (synthetic map)
+
+Version 0.6 is a server-only update. Your existing v0.5 client works unchanged;
+restart with the new mapserver.py. The listening message includes version 0.6.
 
 Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
 Client needs GCC, make, Xlib development headers with thread support, and POSIX pthreads.
@@ -75,7 +78,7 @@ rather than loading all of Ontario into the Python process.
 Optional: retain only relevant tags (referenced nodes are retained by default).
 
     osmium tags-filter gta.osm.pbf w/highway w/railway w/waterway \
-        w/natural=water w/leisure=park w/landuse -o gta-map.osm.pbf
+        w/natural=water w/natural=coastline w/leisure=park w/landuse -o gta-map.osm.pbf
 
 Then run:
 
@@ -92,7 +95,7 @@ The importer stores the nodes temporarily, resolves way coordinates, filters
 by tag, and builds an in-memory SQLite R-tree of feature bounding boxes.
 The node table is discarded after import. Subsequent requests don't scan the
 PBF. Import progress is displayed every few seconds. Startup time and peak RAM depend on extract size; the full Ontario file
-is not the recommended v0.5 input. There is no persistent index yet.
+is not the recommended v0.6 input. There is no persistent index yet.
 
 For remote access on a trusted LAN, bind the server to a LAN IP or all
 interfaces and specify that IP on the client:
@@ -294,13 +297,28 @@ The server progressively excludes classes by horizontal ground metres/pixel:
 | Service roads | 12 |
 | Parks | 22 |
 | Local streets | 30 |
-| Waterways | 80 |
+| Ditches and drains | 3 |
+| Streams and creeks | 10 |
+| Rivers and canals (centre lines) | 60 |
+| Water area outlines | Based on projected area and width |
+| Coastline | Always (simplified at wider zooms) |
 | Tertiary roads, rail | 100 |
 | Primary and secondary roads | 300 |
 | Motorways/trunk highways | Always |
 
-Water and park outlines shorter than four screen pixels are suppressed at
-12 m/px and above. Existing client-side feature toggles still work for
+In v0.6 water classes are internal to the server; they all emit the same
+wire style 2 and respond to the existing client water toggle. At 8 m/px
+and above, closed water areas must cover at least 16 screen pixels and
+have an effective width (area divided by maximum bounding-box extent) of
+at least 1.5 pixels. This retains substantial lakes independently of scale,
+while suppressing tiny ponds and long, narrow water polygons. Incomplete
+water polygons are drawn only at detailed zoom, because their area is unknown.
+At 12 m/px and above, water outlines also receive a 0.9-pixel Douglas-Peucker
+simplification and tiny water/park paths shorter than four screen pixels
+are suppressed. All filtering is approximate and adjustable in mapserver.py.
+The importer still supports ways only, not multipolygon relations (including
+some very large lake shorelines). A more complete multipolygon importer
+is future work. Existing client-side feature toggles still work for
 features sent by the server. These are deliberately simple thresholds to tune
 with real-world maps. At the widest levels only major highways remain.
 
@@ -319,8 +337,8 @@ Manual smoke test without X or OSM:
     ./mapdump
     ./mapdump --hgr
 
-Test results at delivery: all eight tests passed, including Nominatim mock
-HTTP integration, cached and rate-limited forward/reverse lookups, zoom decluttering, disabled search, error
+Test results at delivery: all nine tests passed, including Nominatim mock
+HTTP integration, cached and rate-limited forward/reverse lookups, zoom decluttering, scale-sensitive water filtering and lake retention, disabled search, error
 handling and the real compiled C search decoder, including v1/v2/v3 decoding,
 service/parking classification, client-side filtering of styled labels and
 geometry, server-side angle generation and bitmap rotation at 0, 45, 90, 180
@@ -329,7 +347,7 @@ with GCC -std=c89 -pedantic. The build environment lacks X11 development headers
 and osmium, so graphical compilation/runtime and PBF ingestion remain to be
 tested on your machine; the XML importer and network path were exercised.
 
-## Deliberate limitations of version 0.5
+## Deliberate limitations of version 0.6
 
 - Ways only; no relations/multipolygons, polygons with holes, filled areas,
   buildings, or point features. Parks and water areas are outlines.
