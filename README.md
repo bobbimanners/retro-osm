@@ -6,6 +6,10 @@ The ANSI C client is plain Xlib over POSIX TCP sockets. No GTK, SDL, OpenGL,
 HTTP or JSON. All projection, clipping, feature selection and label placement
 are server-side.
 
+![retromap screenshot 1](Images/screenshot1.png)
+![retromap screenshot 2](Images/screenshot2.png)
+![retromap screenshot 3](Images/screenshot3.png)
+
 ## Quick start (synthetic map)
 
 Version 0.6 is a server-only update. Your existing v0.5 client works unchanged;
