@@ -1,11 +1,14 @@
 #include "mapcore.h"
 #include <string.h>
 /* Must be placed at $4000 by the ProDOS linker (checked before use).
- * First 8 KiB = actual main DHGR page 2; second = auxiliary shadow.
+ * First 8 KiB = actual main DHGR page 2, then upper 4K of aux shadow.
+ * Lower 4K of auxiliary shadow lives at $1000-$1FFF.
  * No read-bank switching while executing C code. */
-uint8_t screens[2*PAGE_BYTES] __attribute__((section(".dhgr"),aligned(8192),used));
+uint8_t screens[PAGE_BYTES+SHADOW_HALF] __attribute__((section(".dhgr"),aligned(8192),used));
+uint8_t shadow_low[SHADOW_HALF] __attribute__((section(".shadowlow"),used));
 static uint16_t rows[SCREEN_H];
-static uint8_t xbyte[SCREEN_W],xmask[SCREEN_W];
+static uint8_t xbyte[SCREEN_W];
+static const uint8_t xmask[7]={1,2,4,8,16,32,64};
 uint16_t map_lines,map_vertices,map_labels;
 static uint16_t remaining;
 void gfx_init(void)
@@ -15,20 +18,22 @@ void gfx_init(void)
     for(y=0;y<SCREEN_H;y++)
         rows[y]=((uint16_t)(y&7)<<10)+((uint16_t)((y>>3)&7)<<7)+(uint16_t)(y>>6)*40;
     for(x=0;x<SCREEN_W;x++) {
-        xbyte[x]=b; xmask[x]=m;
+        xbyte[x]=b;
         if(m==64) { m=1; b++; } else m<<=1;
     }
 }
-void gfx_clear(void) { memset(screens,0,sizeof screens); }
+void gfx_clear(void) { memset(screens,0,sizeof screens); memset(shadow_low,0,sizeof shadow_low); }
 void gfx_pixel(uint16_t x,uint8_t y,uint8_t on)
 {
     uint16_t offset;
-    uint8_t b,m;
+    uint8_t b,m,*p;
     if(x>=SCREEN_W || y>=SCREEN_H) return;
-    b=xbyte[x]; m=xmask[x];
+    b=xbyte[x]; m=xmask[(uint8_t)((uint8_t)x-(uint8_t)(7u*b))];
     offset=rows[y]+(b>>1);
-    if(!(b&1)) offset+=PAGE_BYTES; /* aux first, then main, seven dots each */
-    if(on) screens[offset]|=m; else screens[offset]&=(uint8_t)~m;
+    if(b&1) p=screens+offset;
+    else if(offset<SHADOW_HALF) p=shadow_low+offset;
+    else p=screens+SHADOW_HALF+offset;
+    if(on) *p|=m; else *p&=(uint8_t)~m;
 }
 static void line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
 {
@@ -146,6 +151,25 @@ __attribute__((section(".hightext"),noinline)) int map_render(uint16_t length,ui
                 c=get(); if(c<0) return 0;
                 if(labels && x+11<SCREEN_W) glyph(x,y,(uint8_t)c);
                 x+=12;
+            }
+        } else if(op==5) {
+            uint16_t width,xx;
+            uint8_t height,yy,bit;
+            int lo,hi;
+            style=get();
+            if(style<1 || style>8 || !point(&x,&y)) return 0;
+            lo=get(); hi=get(); c=get();
+            if(lo<0 || hi<0 || c<1) return 0;
+            width=(uint16_t)lo|((uint16_t)hi<<8); height=(uint8_t)c;
+            if(!width || width>SCREEN_W-x || height>MAP_H-y) return 0;
+            draw=labels && (visible&(1u<<style)); map_labels++;
+            for(yy=0;yy<height;yy++) {
+                c=0;
+                for(xx=0;xx<width;xx++) {
+                    bit=(uint8_t)(xx&7);
+                    if(!bit) { c=get(); if(c<0) return 0; }
+                    if(draw && (c&(128u>>bit))) gfx_pixel(x+xx,y+yy,1);
+                }
             }
         } else return 0;
     }

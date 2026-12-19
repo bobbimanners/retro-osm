@@ -55,6 +55,12 @@ def parse(data,w,h):
             assert 1<=style<=10 and x<w and y<h and n>0 and i+n<=len(data)
             records.append(("styled",style,angle,data[i:i+n]))
             i+=n
+        elif op==5:
+            style,x,y,bw,bh=struct.unpack_from("<BHHHB",data,i); i+=8
+            n=((bw+7)//8)*bh
+            assert 1<=style<=8 and 0<bw<=w-x and 0<bh<=h-y and i+n<=len(data)
+            records.append(("bitmap",style,x,y,bw,bh,data[i:i+n]))
+            i+=n
         else:
             raise AssertionError("unknown opcode")
     raise AssertionError("missing END")
@@ -88,6 +94,28 @@ class TestMap(unittest.TestCase):
         self.assertTrue(any(r[0]=="text" for r in legacy))
         self.assertFalse(any(r[0]=="rotated" for r in legacy))
         subprocess.check_call([os.path.join(HERE,"mapdump"),"--selftest"])
+
+    def test_dhgr_rotated_and_continuity(self):
+        data=m.Map()
+        data.add(m.MAIN,"Diagonal", [(-900,700),(900,-700)])
+        p=m.compile_map(data,0,0,2200,560,184,"DHGRR")
+        rows=parse(p,560,184)
+        bitmap=[r for r in rows if r[0]=="bitmap"]
+        self.assertTrue(bitmap)
+        self.assertGreater(bitmap[0][5],7)
+        self.assertTrue(any(bitmap[0][6]))
+        # Previously >744 two-point fragments exhaust the legacy budget.
+        data=m.Map()
+        for i in range(1300):
+            x=(i%50)*18-450; y=(i//50)*18-225
+            data.add(m.MOTORWAY,"Highway",[(x,y),(x+8,y)])
+        legacy=parse(m.compile_map(data,0,0,1200,560,184,"DHGR"),560,184)
+        modern=parse(m.compile_map(data,0,0,1200,560,184,"DHGRR"),560,184)
+        self.assertLess(sum(r[0]==m.MOTORWAY for r in legacy),1300)
+        self.assertEqual(sum(r[0]==m.MOTORWAY for r in modern),1300)
+        merged=m.merge_major_roads([(m.MOTORWAY,"A",[(0,0),(1,0)],1),(m.MOTORWAY,"A",[(1,0),(2,0)],1)])
+        self.assertEqual(len(merged),1)
+        self.assertEqual(merged[0][2],[(0,0),(1,0),(2,0)])
 
     def test_service_styles(self):
         self.assertEqual(m.style({"highway":"service","service":"parking_aisle"}),m.PARKING)
@@ -214,7 +242,7 @@ class TestMap(unittest.TestCase):
                 self.assertEqual(result,subprocess.check_output(cmd+["test cafe"],text=True))
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.7",seen[0][2])
+                self.assertIn("RetroMap/0.8",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 self.assertGreaterEqual(seen[1][0]-seen[0][0],1.0)
                 failure=subprocess.run(cmd+["Failure"],capture_output=True,text=True)
@@ -298,6 +326,12 @@ class TestMap(unittest.TestCase):
                             self.assertTrue(0<n<=8192)
                             rows=parse(f.read(n),560,184)
                             self.assertTrue(all(r[0]=="text" or isinstance(r[0],int) and r[0]<=8 for r in rows))
+                with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
+                    s.sendall(b"A2MAP2 43750000 -79580000 1000 0 0 0\n")
+                    with s.makefile("rb") as f:
+                        head=f.readline().split()
+                        self.assertEqual(head[0],b"A2OK")
+                        self.assertTrue(parse(f.read(int(head[-1])),560,184))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
                     s.sendall(b"A2MAP 43750000 -79580000 1000 5 0 0\n")
                     self.assertTrue(s.recv(256).startswith(b"ERR "))

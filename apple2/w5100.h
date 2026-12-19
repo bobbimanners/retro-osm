@@ -8,6 +8,8 @@ int net_open(void);
 int net_send(const uint8_t *p,uint16_t n);
 uint16_t net_read(uint8_t *p,uint16_t capacity);
 void net_close(void);
-extern const char *net_error;
+extern const char *net_error,*net_phase;
+extern uint8_t net_sr,net_ir;
 int abort_requested(void);
+void net_progress(const char *);
 #endif

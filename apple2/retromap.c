@@ -9,7 +9,7 @@
 #define IO(a) (*(volatile uint8_t *)(a))
 #define SW(a) (IO(a)=0)
 extern void copy_aux(void);
-static int32_t latitude=START_LAT,longitude=START_LON,span=START_SPAN;
+static int32_t latitude,longitude,span;
 static uint16_t visible=0x01fe;
 static uint8_t labels=1;
 static uint8_t rx[256];
@@ -41,6 +41,7 @@ static void textline(uint8_t row,const char *p)
         out[i]=c|0x80;
     }
 }
+void net_progress(const char *s) { textline(2,s); }
 static void textclear(void)
 {
     uint8_t i;
@@ -77,6 +78,35 @@ static char *number(char *p,int32_t v)
         if(d || started || i==9) { *p++=(char)('0'+d); started=1; }
     }
     *p=0; return p;
+}
+static HIGH void diag_ip(uint8_t row,const char *name,const uint8_t *ip)
+{
+    uint8_t i;
+    char *p=append(status,name);
+    for(i=0;i<4;i++) {
+        if(i) *p++='.';
+        p=number(p,ip[i]);
+    }
+    textline(row,status);
+}
+static __attribute__((noinline)) void net_diag(void)
+{
+    static const char hex[]="0123456789ABCDEF";
+    uint8_t i;
+    char *p;
+    textline(6,net_phase?net_phase:"NETWORK SETUP");
+    p=append(status,"SR=");p=number(p,net_sr);
+    p=append(p," IR=");p=number(p,net_ir);
+    p=append(p," SLOT=");number(p,cfg.slot);textline(7,status);
+    diag_ip(8,"IP: ",cfg.ip);diag_ip(9,"MASK: ",cfg.mask);
+    diag_ip(10,"GW: ",cfg.gateway);diag_ip(11,"SERVER: ",cfg.dest);
+    p=append(status,"PORT: ");number(p,cfg.port);textline(12,status);
+    p=append(status,"MAC: ");
+    for(i=0;i<6;i++) {
+        if(i)*p++=':';
+        *p++=hex[cfg.mac[i]>>4];*p++=hex[cfg.mac[i]&15];
+    }
+    *p=0;textline(13,status);
 }
 static int parse_number(const char **p,int32_t *out)
 {
@@ -121,12 +151,12 @@ static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t
     const char *p;
     char *q=command;
     map_error="INVALID SERVER REPLY";
-    q=append(q,"A2MAP "); q=number(q,latitude); *q++=' ';
+    q=append(q,"A2MAP2 "); q=number(q,latitude); *q++=' ';
     q=number(q,longitude); *q++=' '; q=number(q,span); *q++=' ';
     q=number(q,dx); *q++=' '; q=number(q,dy); *q++=' ';
     q=number(q,zoom); q=append(q,"\n");
     text_mode(); textclear();
-    textline(0,"RETROMAP A2 0.1 - UTHERNET II");
+    textline(0,"RETROMAP A2 0.2 - UTHERNET II");
     textline(2,"CONNECTING... ESC CANCELS");
     if(!net_open()) { map_error=net_error; goto bad; }
     textline(3,"REQUESTING MAP...");
@@ -137,7 +167,7 @@ static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t
     p=header+5;
     if(!parse_number(&p,&a)||!parse_number(&p,&b)||!parse_number(&p,&s)||!parse_number(&p,&n)
        || *p || a<-85051128L || a>85051128L || b<-180000000L || b>180000000L
-       || s<10 || s>10000000L || n<1 || n>8192) goto bad;
+       || s<10 || s>10000000L || n<1 || n>32768) goto bad;
     textline(4,"DRAWING... ESC CANCELS");
     gfx_clear();
     if(!map_render((uint16_t)n,visible,labels)) { map_error="MAP CANCELLED OR TRUNCATED"; goto bad; }
@@ -157,7 +187,7 @@ static __attribute__((section(".hightext"),noinline)) void help(void)
 {
     char *p=status;
     text_mode(); textclear();
-    textline(0,"RETROMAP A2 0.1");
+    textline(0,"RETROMAP A2 0.2");
     textline(2,"H/J/K/L OR ARROWS: PAN");
     textline(3,"+/-: ZOOM    R: REFRESH    Q: QUIT");
     textline(4,"1 PARK  2 WATER  3 PATH  4 RAIL");
@@ -178,16 +208,23 @@ int main(void)
     text_mode(); textclear();
     /* The linker must reserve exactly the main DHGR page, never overwrite
      * program code, data or stack. Fail safely if the SDK layout differs. */
-    if((uintptr_t)screens!=0x4000u) {
-        textline(0,"DHGR PAGE NOT RESERVED AT $4000");
+    if((uintptr_t)screens!=0x4000u || (uintptr_t)shadow_low!=0x1000u) {
+        textline(0,"DHGR / SHADOW LAYOUT ERROR");
         textline(2,"CHECK RETROMAP.MAP / LINKER LAYOUT");
         textline(4,"PRESS ANY KEY TO RETURN");
         (void)key(); return 1;
     }
+    textline(0,"READING RETROMAP.CFG...");
+    if(!config_load()) {
+        textline(2,config_error); textline(4,"PRESS ANY KEY TO RETURN");
+        (void)key(); return 1;
+    }
+    latitude=cfg.lat; longitude=cfg.lon; span=cfg.span;
     gfx_init();
-    textline(0,"INITIALIZING UTHERNET II...");
+    textline(0,cfg.dhcp?"DHCP / INITIALIZING UTHERNET II...":"INITIALIZING UTHERNET II...");
     if(!net_init()) {
         textline(2,net_error); textline(4,"PRESS ANY KEY TO RETURN");
+        net_diag();
         (void)key(); return 1;
     }
     for(;;) {
@@ -197,6 +234,7 @@ int main(void)
             text_mode(); textclear(); textline(0,"MAP REQUEST FAILED");
             textline(2,map_error?map_error:"UNKNOWN ERROR");
             textline(4,"R RETRY   Q QUIT   ? HELP");
+            net_diag();
         }
         for(;;) {
             c=key();

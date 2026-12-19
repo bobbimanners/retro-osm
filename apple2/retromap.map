@@ -2,6 +2,8 @@
        0        0        0     1 
        0        0        0     1 
        0        0        0     1 
+       0        0        0     1 
+       0        0        0     1 
        0        0        0     1 __rc0 = 0x00
        0        0        0     1 __rc1 = __rc0 + 1
        0        0        0     1 PROVIDE(__rc2 = __rc1 + 1)
@@ -37,185 +39,249 @@
        0        0        0     1 
     2000     2000        3     1 .sys_entry
     2000     2000        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.sys_entry)
-      60     2003       36     1 .zp.data
+      60     2003       4f     1 .zp.data
       60     2003        0     1         __zp_data_start = .
-      60     2003       36     1         RETROMAP.SYSTEM.lto.o:(.zp.data)
-      60     2003        4     1                 latitude
-      64     2007        4     1                 longitude
-      68     200b        4     1                 span
-      6c     200f       28     1                 number.powers
-      94     2037        2     1                 local_port
-      96     2039        0     1 __zp_data_load_start = LOADADDR(.zp.data)
-      96     2039        0     1 __zp_data_size = SIZEOF(.zp.data)
-      96       96        8     1 .zp.bss
-      96       96        0     1         __zp_bss_start = .
-      96       96        8     1         RETROMAP.SYSTEM.lto.o:(.zp.bss)
-      96       96        2     1                 rxpos
-      98       98        2     1                 rxlen
-      9a       9a        2     1                 map_error
-      9c       9c        2     1                 net_error
-      9e       9e        0     1 __zp_bss_size = SIZEOF(.zp.bss)
-      9e       9e       3d     1 .zp
-      9e       9e       3d     1         RETROMAP.SYSTEM.lto.o:(.zp.noinit)
-    2039     2039      e0f     1 .text
-    2039     2039        0     1         _init = .
-    2039     2039        0     1         _start = .
-    2039     2039       27     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.init.050)
-    2060     2060        8     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(init-stack.S.obj):(.init.100)
-    2060     2060        0     1                 __do_init_stack
-    2068     2068        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-bss.c.obj):(.init.200)
-    2068     2068        0     1                 __do_zero_bss
-    206b     206b        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-zp-bss.c.obj):(.init.200)
-    206b     206b        0     1                 __do_zero_zp_bss
-    206e     206e        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(copy-zp-data.c.obj):(.init.200)
-    206e     206e        0     1                 __do_copy_zp_data
-    2071     2071        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.call_main)
-    2074     2074        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(exit-custom.S.obj):(.after_main)
-    2074     2074        0     1                 __after_main
-    2077     2077        0     1         _fini = .
-    2077     2077        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    2078     2078       32     1         /tmp/auxcopy-00ae58.o:(.text)
-    2078     2078        0     1                 copy_aux
-    20aa     20aa        6     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.text.__apple2_reset)
-    20aa     20aa        0     1                 __apple2_reset
-    20b0     20b0        c     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.text._Exit)
-    20b0     20b0        0     1                 _Exit
-    20bc     20bc        e     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(exit.c.obj):(.text.exit)
-    20bc     20bc        e     1                 exit
-    20ca     20ca       13     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-bss.c.obj):(.text.__zero_bss)
-    20ca     20ca       13     1                 __zero_bss
-    20dd     20dd       13     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-zp-bss.c.obj):(.text.__zero_zp_bss)
-    20dd     20dd       13     1                 __zero_zp_bss
-    20f0     20f0       17     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(copy-zp-data.c.obj):(.text.__copy_zp_data)
-    20f0     20f0       17     1                 __copy_zp_data
-    2107     2107       56     1         RETROMAP.SYSTEM.lto.o:(.text.stream_get)
-    2107     2107       56     1                 stream_get
-    215d     215d      319     1         RETROMAP.SYSTEM.lto.o:(.text.main)
-    215d     215d      319     1                 main
-    2476     2476       18     1         RETROMAP.SYSTEM.lto.o:(.text.text_mode)
-    2476     2476       18     1                 text_mode
-    248e     248e       1b     1         RETROMAP.SYSTEM.lto.o:(.text.textclear)
-    248e     248e       1b     1                 textclear
-    24a9     24a9       8c     1         RETROMAP.SYSTEM.lto.o:(.text.textline)
-    24a9     24a9       8c     1                 textline
-    2535     2535       16     1         RETROMAP.SYSTEM.lto.o:(.text.key)
-    2535     2535       16     1                 key
-    254b     254b       1e     1         RETROMAP.SYSTEM.lto.o:(.text.graphics_mode)
-    254b     254b       1e     1                 graphics_mode
-    2569     2569       1d     1         RETROMAP.SYSTEM.lto.o:(.text.append)
-    2569     2569       1d     1                 append
-    2586     2586      100     1         RETROMAP.SYSTEM.lto.o:(.text.number)
-    2586     2586      100     1                 number
-    2686     2686      1be     1         RETROMAP.SYSTEM.lto.o:(.text.parse_number)
-    2686     2686      1be     1                 parse_number
-    2844     2844       1c     1         RETROMAP.SYSTEM.lto.o:(.text.block)
-    2844     2844       1c     1                 block
-    2860     2860       36     1         RETROMAP.SYSTEM.lto.o:(.text.command.39)
-    2860     2860       36     1                 command.39
-    2896     2896       68     1         RETROMAP.SYSTEM.lto.o:(.text.wait_status)
-    2896     2896       68     1                 wait_status
-    28fe     28fe       43     1         RETROMAP.SYSTEM.lto.o:(.text.stable16)
-    28fe     28fe       43     1                 stable16
-    2941     2941       c4     1         RETROMAP.SYSTEM.lto.o:(.text.gfx_pixel)
-    2941     2941       c4     1                 gfx_pixel
-    2a05     2a05      225     1         RETROMAP.SYSTEM.lto.o:(.text.glyph)
-    2a05     2a05      225     1                 glyph
-    2c2a     2c2a       49     1         RETROMAP.SYSTEM.lto.o:(.text.get)
-    2c2a     2c2a       49     1                 get
-    2c73     2c73       b5     1         RETROMAP.SYSTEM.lto.o:(.text.point)
-    2c73     2c73       b5     1                 point
-    2d28     2d28       34     1         RETROMAP.SYSTEM.lto.o:(.text.memcpy)
-    2d28     2d28       34     1                 memcpy
-    2d5c     2d5c       47     1         RETROMAP.SYSTEM.lto.o:(.text.memcmp)
-    2d5c     2d5c       47     1                 memcmp
-    2da3     2da3       22     1         RETROMAP.SYSTEM.lto.o:(.text.__memset)
-    2da3     2da3       22     1                 __memset
-    2dc5     2dc5       13     1         RETROMAP.SYSTEM.lto.o:(.text.__ashlhi3)
-    2dc5     2dc5       13     1                 __ashlhi3
-    2dd8     2dd8       13     1         RETROMAP.SYSTEM.lto.o:(.text.__lshrhi3)
-    2dd8     2dd8       13     1                 __lshrhi3
-    2deb     2deb       5d     1         RETROMAP.SYSTEM.lto.o:(.text.__udivqi3)
-    2deb     2deb       5d     1                 __udivqi3
-    2e48     2e48        0     1         __init_array_start = .
-    2e48     2e48        0     1         __init_array_end = .
-    2e48     2e48        0     1         __fini_array_start = .
-    2e48     2e48        0     1         __fini_array_end = .
-    2e48     2e48      4bd     1 .rodata
-    2e48     2e48        7     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.rodata.quit_params)
-    2e48     2e48        0     1                 quit_params
-    2e4f     2e4f       1a     1         RETROMAP.SYSTEM.lto.o:(.rodata.main)
-    2e69     2e69       26     1         RETROMAP.SYSTEM.lto.o:(.rodata.glyph)
-    2e8f     2e8f        8     1         RETROMAP.SYSTEM.lto.o:(.rodata.map_render)
-    2e97     2e97      352     1         <internal>:(.rodata.str1.1)
-    31e9     31e9        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.gateway)
-    31e9     31e9        4     1                 gateway
-    31ed     31ed        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.mask)
-    31ed     31ed        4     1                 mask
-    31f1     31f1        6     1         RETROMAP.SYSTEM.lto.o:(.rodata.mac)
-    31f1     31f1        6     1                 mac
-    31f7     31f7        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.ip)
-    31f7     31f7        4     1                 ip
-    31fb     31fb        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.dest)
-    31fb     31fb        4     1                 dest
-    31ff     31ff       fc     1         RETROMAP.SYSTEM.lto.o:(.rodata.letters)
-    31ff     31ff       fc     1                 letters
-    32fb     32fb        3     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph)
-    32fe     32fe        7     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph.1)
-    3305     3305        3     1 .data
-    3305     3305        0     1         __data_start = .
-    3305     3305        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
-    3305     3305        2     1                 visible
-    3307     3307        1     1         RETROMAP.SYSTEM.lto.o:(.data.labels)
-    3307     3307        1     1                 labels
-    3308     3308        0     1         __data_end = .
-    3308     3308        0     1 __data_load_start = LOADADDR(.data)
-    3308     3308        0     1 __data_size = SIZEOF(.data)
-    4000     4000     4000  8192 .dhgr
-    4000     4000     4000  8192         RETROMAP.SYSTEM.lto.o:(.dhgr)
-    4000     4000     4000     1                 screens
-    8000     8000     1123     1 .hightext
-    8000     8000     1123     1         RETROMAP.SYSTEM.lto.o:(.hightext)
-    8000     8000      64e     1                 fetch
-    864e     864e      122     1                 help
-    8770     8770       c9     1                 net_init
-    8839     8839       38     1                 net_close
-    8871     8871       ae     1                 net_open
-    891f     891f      1d6     1                 net_send
-    8af5     8af5      18e     1                 net_read
-    8c83     8c83      4a0     1                 map_render
-    9123     9123      806     1 .bss
-    9123     9123        0     1         __bss_start = .
-    9123     9123      100     1         RETROMAP.SYSTEM.lto.o:(.bss.rx)
-    9123     9123      100     1                 rx
-    9223     9223       64     1         RETROMAP.SYSTEM.lto.o:(.bss.command)
-    9223     9223       64     1                 command
-    9287     9287       80     1         RETROMAP.SYSTEM.lto.o:(.bss.header)
-    9287     9287       80     1                 header
-    9307     9307       40     1         RETROMAP.SYSTEM.lto.o:(.bss.status)
-    9307     9307       40     1                 status
-    9347     9347      180     1         RETROMAP.SYSTEM.lto.o:(.bss.rows)
-    9347     9347      180     1                 rows
-    94c7     94c7      230     1         RETROMAP.SYSTEM.lto.o:(.bss.xbyte)
-    94c7     94c7      230     1                 xbyte
-    96f7     96f7      230     1         RETROMAP.SYSTEM.lto.o:(.bss.xmask)
-    96f7     96f7      230     1                 xmask
-    9927     9927        2     1         RETROMAP.SYSTEM.lto.o:(.bss.remaining)
-    9927     9927        2     1                 remaining
-    9929     9929        0     1         __bss_end = .
-    9929     9929        0     1 __bss_size = SIZEOF(.bss)
-    9929     9929        0     1 .noinit
-    9929     9929        0     1         __heap_start = ALIGN(., 2)
-    9929     9929        0     1 
-    9929     9929        0     1 
-    9929     9929        0     1 __stack = 0xbf00
+      60     2003       4f     1         RETROMAP.SYSTEM.lto.o:(.zp.data)
+      60     2003        2     1                 visible
+      62     2005        1     1                 labels
+      63     2006       28     1                 number.powers
+      8b     202e        2     1                 local_port
+      8d     2030        7     1                 xmask
+      9e     2041       11     1                 config_load.digits
+      af     2052        0     1 __zp_data_load_start = LOADADDR(.zp.data)
+      af     2052        0     1 __zp_data_size = SIZEOF(.zp.data)
+      af       af       26     1 .zp.bss
+      af       af        0     1         __zp_bss_start = .
+      af       af       26     1         RETROMAP.SYSTEM.lto.o:(.zp.bss)
+      af       af        2     1                 rxpos
+      b1       b1        2     1                 rxlen
+      b3       b3        4     1                 latitude
+      b7       b7        4     1                 longitude
+      bb       bb        4     1                 span
+      bf       bf        2     1                 map_error
+      c1       c1        2     1                 net_phase
+      c3       c3        2     1                 net_error
+      c5       c5        1     1                 net_sr
+      c6       c6        1     1                 net_ir
+      c7       c7        4     1                 xid
+      cb       cb        2     1                 remaining
+      cd       cd        2     1                 map_labels
+      cf       cf        2     1                 map_vertices
+      d1       d1        2     1                 map_lines
+      d3       d3        2     1                 config_error
+      d5       d5        0     1 __zp_bss_size = SIZEOF(.zp.bss)
+      d5       d5       21     1 .zp
+      d5       d5       21     1         RETROMAP.SYSTEM.lto.o:(.zp.noinit)
+    2052     2052     1181     1 .text
+    2052     2052        0     1         _init = .
+    2052     2052        0     1         _start = .
+    2052     2052       27     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.init.050)
+    2079     2079        8     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(init-stack.S.obj):(.init.100)
+    2079     2079        0     1                 __do_init_stack
+    2081     2081        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-bss.c.obj):(.init.200)
+    2081     2081        0     1                 __do_zero_bss
+    2084     2084        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-zp-bss.c.obj):(.init.200)
+    2084     2084        0     1                 __do_zero_zp_bss
+    2087     2087        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(copy-zp-data.c.obj):(.init.200)
+    2087     2087        0     1                 __do_copy_zp_data
+    208a     208a        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.call_main)
+    208d     208d        3     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(exit-custom.S.obj):(.after_main)
+    208d     208d        0     1                 __after_main
+    2090     2090        0     1         _fini = .
+    2090     2090        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
+    2091     2091       42     1         /tmp/auxcopy-27bd26.o:(.text)
+    2091     2091        0     1                 copy_aux
+    20d3     20d3       5d     1         /tmp/configio-371cf3.o:(.text)
+    20d3     20d3        0     1                 config_read
+    210c     210c        0     1                 cfg_ok
+    210e     210e        0     1                 cfg_save
+    2124     2124        0     1                 cfg_closed
+    2125     2125        0     1                 cfg_done
+    2130     2130       33     1         /tmp/w5100io-ceb2ef.o:(.text)
+    2130     2130        0     1                 wiz_set_slot
+    213a     213a        0     1                 wiz_get_mode
+    2141     2141        0     1                 wiz_set_mode
+    2148     2148        0     1                 wiz_seek
+    2155     2155        0     1                 wiz_get_data
+    215c     215c        0     1                 wiz_put_data
+    2163     2163        6     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.text.__apple2_reset)
+    2163     2163        0     1                 __apple2_reset
+    2169     2169        c     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.text._Exit)
+    2169     2169        0     1                 _Exit
+    2175     2175        e     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(exit.c.obj):(.text.exit)
+    2175     2175        e     1                 exit
+    2183     2183       13     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-bss.c.obj):(.text.__zero_bss)
+    2183     2183       13     1                 __zero_bss
+    2196     2196       13     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(zero-zp-bss.c.obj):(.text.__zero_zp_bss)
+    2196     2196       13     1                 __zero_zp_bss
+    21a9     21a9       17     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(copy-zp-data.c.obj):(.text.__copy_zp_data)
+    21a9     21a9       17     1                 __copy_zp_data
+    21c0     21c0        5     1         RETROMAP.SYSTEM.lto.o:(.text.net_progress)
+    21c0     21c0        5     1                 net_progress
+    21c5     21c5       8c     1         RETROMAP.SYSTEM.lto.o:(.text.textline)
+    21c5     21c5       8c     1                 textline
+    2251     2251       64     1         RETROMAP.SYSTEM.lto.o:(.text.stream_get)
+    2251     2251       64     1                 stream_get
+    22b5     22b5      360     1         RETROMAP.SYSTEM.lto.o:(.text.main)
+    22b5     22b5      360     1                 main
+    2615     2615       18     1         RETROMAP.SYSTEM.lto.o:(.text.text_mode)
+    2615     2615       18     1                 text_mode
+    262d     262d       1b     1         RETROMAP.SYSTEM.lto.o:(.text.textclear)
+    262d     262d       1b     1                 textclear
+    2648     2648       16     1         RETROMAP.SYSTEM.lto.o:(.text.key)
+    2648     2648       16     1                 key
+    265e     265e      19a     1         RETROMAP.SYSTEM.lto.o:(.text.net_diag)
+    265e     265e      19a     1                 net_diag
+    27f8     27f8       1e     1         RETROMAP.SYSTEM.lto.o:(.text.graphics_mode)
+    27f8     27f8       1e     1                 graphics_mode
+    2816     2816       1d     1         RETROMAP.SYSTEM.lto.o:(.text.append)
+    2816     2816       1d     1                 append
+    2833     2833      100     1         RETROMAP.SYSTEM.lto.o:(.text.number)
+    2833     2833      100     1                 number
+    2933     2933      1be     1         RETROMAP.SYSTEM.lto.o:(.text.parse_number)
+    2933     2933      1be     1                 parse_number
+    2af1     2af1       43     1         RETROMAP.SYSTEM.lto.o:(.text.block)
+    2af1     2af1       43     1                 block
+    2b34     2b34       17     1         RETROMAP.SYSTEM.lto.o:(.text.wr)
+    2b34     2b34       17     1                 wr
+    2b4b     2b4b       26     1         RETROMAP.SYSTEM.lto.o:(.text.wr16)
+    2b4b     2b4b       26     1                 wr16
+    2b71     2b71        6     1         RETROMAP.SYSTEM.lto.o:(.text.rd)
+    2b71     2b71        6     1                 rd
+    2b77     2b77       1c     1         RETROMAP.SYSTEM.lto.o:(.text.rd16)
+    2b77     2b77       1c     1                 rd16
+    2b93     2b93       cf     1         RETROMAP.SYSTEM.lto.o:(.text.gfx_pixel)
+    2b93     2b93       cf     1                 gfx_pixel
+    2c62     2c62      223     1         RETROMAP.SYSTEM.lto.o:(.text.glyph)
+    2c62     2c62      223     1                 glyph
+    2e85     2e85       3e     1         RETROMAP.SYSTEM.lto.o:(.text.get)
+    2e85     2e85       3e     1                 get
+    2ec3     2ec3      126     1         RETROMAP.SYSTEM.lto.o:(.text.point)
+    2ec3     2ec3      126     1                 point
+    2fe9     2fe9       34     1         RETROMAP.SYSTEM.lto.o:(.text.memcpy)
+    2fe9     2fe9       34     1                 memcpy
+    301d     301d       47     1         RETROMAP.SYSTEM.lto.o:(.text.memcmp)
+    301d     301d       47     1                 memcmp
+    3064     3064       22     1         RETROMAP.SYSTEM.lto.o:(.text.__memset)
+    3064     3064       22     1                 __memset
+    3086     3086       3d     1         RETROMAP.SYSTEM.lto.o:(.text.strcpy)
+    3086     3086       3d     1                 strcpy
+    30c3     30c3       36     1         RETROMAP.SYSTEM.lto.o:(.text.strlen)
+    30c3     30c3       36     1                 strlen
+    30f9     30f9       32     1         RETROMAP.SYSTEM.lto.o:(.text.strcmp)
+    30f9     30f9       32     1                 strcmp
+    312b     312b       25     1         RETROMAP.SYSTEM.lto.o:(.text.strchr)
+    312b     312b       25     1                 strchr
+    3150     3150       13     1         RETROMAP.SYSTEM.lto.o:(.text.__ashlhi3)
+    3150     3150       13     1                 __ashlhi3
+    3163     3163       13     1         RETROMAP.SYSTEM.lto.o:(.text.__lshrhi3)
+    3163     3163       13     1                 __lshrhi3
+    3176     3176       5d     1         RETROMAP.SYSTEM.lto.o:(.text.__udivqi3)
+    3176     3176       5d     1                 __udivqi3
+    31d3     31d3        0     1         __init_array_start = .
+    31d3     31d3        0     1         __init_array_end = .
+    31d3     31d3        0     1         __fini_array_start = .
+    31d3     31d3        0     1         __fini_array_end = .
+    31d3     31d3      730     1 .rodata
+    31d3     31d3        7     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.rodata.quit_params)
+    31d3     31d3        0     1                 quit_params
+    31da     31da       1a     1         RETROMAP.SYSTEM.lto.o:(.rodata.main)
+    31f4     31f4       26     1         RETROMAP.SYSTEM.lto.o:(.rodata.glyph)
+    321a     321a       14     1         RETROMAP.SYSTEM.lto.o:(.rodata.map_render)
+    322e     322e      5d5     1         <internal>:(.rodata.str1.1)
+    3803     3803        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.broadcast)
+    3803     3803        4     1                 broadcast
+    3807     3807       fc     1         RETROMAP.SYSTEM.lto.o:(.rodata.letters)
+    3807     3807       fc     1                 letters
+    3903     3903       31     1 .data
+    3903     3903        0     1         __data_start = .
+    3903     3903       1e     1         /tmp/configio-371cf3.o:(.data)
+    3903     3903        0     1                 config_stage
+    3904     3904        0     1                 cfg_name
+    3911     3911        0     1                 cfg_open
+    3917     3917        0     1                 cfg_read
+    391f     391f        0     1                 cfg_close
+    3921     3921        1     1         /tmp/w5100io-ceb2ef.o:(.data)
+    3921     3921        0     1                 wiz_index
+    3922     3922       12     1         RETROMAP.SYSTEM.lto.o:(.data.config_load.msg)
+    3922     3922       12     1                 config_load.msg
+    3934     3934        0     1         __data_end = .
+    3934     3934        0     1 __data_load_start = LOADADDR(.data)
+    3934     3934        0     1 __data_size = SIZEOF(.data)
+    3934     3934      646     1 .bss
+    3934     3934        0     1         __bss_start = .
+    3934     3934      100     1         RETROMAP.SYSTEM.lto.o:(.bss.rx)
+    3934     3934      100     1                 rx
+    3a34     3a34       40     1         RETROMAP.SYSTEM.lto.o:(.bss.status)
+    3a34     3a34       40     1                 status
+    3a74     3a74       64     1         RETROMAP.SYSTEM.lto.o:(.bss.command)
+    3a74     3a74       64     1                 command
+    3ad8     3ad8       80     1         RETROMAP.SYSTEM.lto.o:(.bss.header)
+    3ad8     3ad8       80     1                 header
+    3b58     3b58        4     1         RETROMAP.SYSTEM.lto.o:(.bss.offered)
+    3b58     3b58        4     1                 offered
+    3b5c     3b5c        4     1         RETROMAP.SYSTEM.lto.o:(.bss.server)
+    3b5c     3b5c        4     1                 server
+    3b60     3b60      180     1         RETROMAP.SYSTEM.lto.o:(.bss.rows)
+    3b60     3b60      180     1                 rows
+    3ce0     3ce0      230     1         RETROMAP.SYSTEM.lto.o:(.bss.xbyte)
+    3ce0     3ce0      230     1                 xbyte
+    3f10     3f10       6a     1         RETROMAP.SYSTEM.lto.o:(.bss.cfg)
+    3f10     3f10       6a     1                 cfg
+    3f7a     3f7a        0     1         __bss_end = .
+    1000     1000     1000     1 .shadowlow
+    1000     1000     1000     1         RETROMAP.SYSTEM.lto.o:(.shadowlow)
+    1000     1000     1000     1                 shadow_low
+    4000     4000     3000  8192 .dhgr
+    4000     4000     3000  8192         RETROMAP.SYSTEM.lto.o:(.dhgr)
+    4000     4000     3000     1                 screens
+    7000     7000     33ba     1 .hightext
+    7000     7000     33ba     1         RETROMAP.SYSTEM.lto.o:(.hightext)
+    7000     7000      665     1                 fetch
+    7665     7665      122     1                 help
+    7787     7787       65     1                 diag_ip
+    77ec     77ec      207     1                 net_init
+    79f3     79f3       7d     1                 verify
+    7a70     7a70       13     1                 snapshot
+    7a83     7a83      1f0     1                 dhcp_config
+    7c73     7c73      3c6     1                 dns_config
+    8039     8039       6c     1                 udp_open
+    80a5     80a5       9a     1                 udp_send
+    813f     813f      1f2     1                 udp_read
+    8331     8331       d0     1                 skip_name
+    8401     8401       2b     1                 net_close
+    842c     842c       5a     1                 command.62
+    8486     8486      222     1                 net_read
+    86a8     86a8       84     1                 stable16
+    872c     872c      243     1                 net_send
+    896f     896f       d7     1                 wait_status
+    8a46     8a46       f9     1                 dhcp_packet
+    8b3f     8b3f      3c2     1                 dhcp_reply
+    8f01     8f01       ab     1                 net_open
+    8fac     8fac      8ee     1                 map_render
+    989a     989a      10a     1                 ip_parse
+    99a4     99a4       17     1                 digit
+    99bb     99bb      202     1                 config_parse
+    9bbd     9bbd       68     1                 trim
+    9c25     9c25      4bc     1                 field
+    a0e1     a0e1      177     1                 num
+    a258     a258       a0     1                 mac_parse
+    a2f8     a2f8       4c     1                 hex
+    a344     a344       76     1                 config_load
+    a3ba     a3ba        0     1 __bss_size = SIZEOF(.bss)
+    a3ba     a3ba        0     1 .noinit
+    a3ba     a3ba        0     1         __heap_start = ALIGN(., 2)
+    a3ba     a3ba        0     1 
+    a3ba     a3ba        0     1 
+    a3ba     a3ba        0     1 __stack = 0xbf00
        0        0       cc     1 .comment
        0        0       cc     1         <internal>:(.comment)
        0        0       1e     1 .llvm_sympart
        0        0        f     1         RETROMAP.SYSTEM.lto.o:(.llvm_sympart)
        f        f        f     1         RETROMAP.SYSTEM.lto.o:(.llvm_sympart)
-       0        0      a90     4 .symtab
-       0        0      a90     4         <internal>:(.symtab)
-       0        0       83     1 .shstrtab
-       0        0       83     1         <internal>:(.shstrtab)
-       0        0      70f     1 .strtab
-       0        0      70f     1         <internal>:(.strtab)
+       0        0      e20     4 .symtab
+       0        0      e20     4         <internal>:(.symtab)
+       0        0       8e     1 .shstrtab
+       0        0       8e     1         <internal>:(.shstrtab)
+       0        0      934     1 .strtab
+       0        0      934     1         <internal>:(.strtab)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""RetroMap v0.7: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.8: compile OSM ways into a compact screen-space display list."""
 import argparse
+import a2font
 import hashlib
 import json
 import os
@@ -270,17 +271,59 @@ def simplify_screen(points, tolerance):
     return [points[i] for i in sorted(keep)]
 
 
+def merge_major_roads(groups):
+    """Join same-class/name degree-two endpoints without inventing edges.
+    Preserve junctions and simplify the resulting chains, then re-chunk."""
+    from collections import defaultdict
+    sets=defaultdict(list)
+    result=[]
+    for kind,name,pts,length in groups:
+        if kind in (MOTORWAY,MAIN,SECONDARY):
+            sets[kind,name].append(pts)
+        else:
+            result.append((kind,name,pts,length))
+    for (kind,name),lines in sets.items():
+        ends=defaultdict(list)
+        for i,pts in enumerate(lines):
+            ends[pts[0]].append(i)
+            ends[pts[-1]].append(i)
+        seen=set()
+        # Start at junctions/dead ends, then deal with closed loops.
+        order=sorted(range(len(lines)),key=lambda i: all(len(ends[p])==2 for p in (lines[i][0],lines[i][-1])))
+        for i in order:
+            if i in seen: continue
+            pts=lines[i][:]
+            seen.add(i)
+            if len(ends[pts[0]])==2 and len(ends[pts[-1]])!=2:
+                pts.reverse()
+            while len(ends[pts[-1]])==2:
+                next_ids=[j for j in ends[pts[-1]] if j not in seen]
+                if not next_ids: break
+                j=next_ids[0]; nxt=lines[j]; seen.add(j)
+                if nxt[0]!=pts[-1]: nxt=nxt[::-1]
+                pts.extend(nxt[1:])
+            # Original endpoints on every OSM fragment may be road junctions.
+            # Merge to save record overhead, not to remove these vertices.
+            for start in range(0,len(pts)-1,254):
+                part=pts[start:start+255]
+                length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(part,part[1:]))
+                result.append((kind,name,part,length))
+    return result
+
+
 def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
     scale = span / math.cos(math.radians(lat)) / w
-    retro=profile in ("HGR","DHGR")
+    rot_a2=profile=="DHGRR"
+    dhgr=profile in ("DHGR","DHGRR")
+    retro=profile=="HGR" or dhgr
     # DHGR pixels are approximately half as wide as they are tall.
-    yscale=scale*2 if profile=="DHGR" else scale
+    yscale=scale*2 if dhgr else scale
     x0,y1 = cx-scale*w/2,cy+yscale*h/2
     x1,y0 = x0+scale*w,y1-yscale*h
     # Rough screen-scale level of detail; tune with actual cartography later.
-    mpp = span/w*(2 if profile=="DHGR" else 1)
+    mpp = span/w*(2 if dhgr else 1)
     allowed = {MOTORWAY}
     if mpp < 300: allowed.add(MAIN)
     if mpp < 100: allowed.update((SECONDARY, RAIL))
@@ -309,6 +352,8 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
                 continue
         screen = [((x-x0)/scale,(y1-y)/yscale) for x,y in geometry]
         for pts in paths(screen,w,h):
+            if rot_a2 and kind in (MOTORWAY,MAIN,SECONDARY,LOCAL,RAIL):
+                pts=simplify_screen(pts,1.0 if mpp>=8 else 0.65)
             if kind in WATER_KINDS and mpp>=12:
                 pts=simplify_screen(pts,0.9)
             # Sample very long polylines in bounded chunks, retaining endpoints.
@@ -320,16 +365,37 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
                     continue
                 groups.append((kind,name,part,length))
     # Prefer major features when the display list budget is exceeded.
-    budget = 8192 if retro else MAX_PAYLOAD
+    budget = 32768 if rot_a2 else (8192 if retro else MAX_PAYLOAD)
     selected=[]
     used=1
-    for index,g in enumerate(sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3]))):
-        if cancelled and index%128==0 and cancelled():
-            return None
-        size=3+4*len(g[2])
-        if used+size<=budget:
-            selected.append(g)
-            used+=size
+    if rot_a2:
+        groups=merge_major_roads(groups)
+    ranked=sorted(groups,key=lambda g:(-PRIORITY[g[0]],-g[3]))
+    if rot_a2:
+        # Keep a complete major-road class, rather than dropping short links
+        # just because they occupy fewer pixels than the long stretches.
+        for kind in sorted({g[0] for g in ranked},key=PRIORITY.get,reverse=True):
+            layer=[g for g in ranked if g[0]==kind]
+            if kind in (MOTORWAY,MAIN,SECONDARY):
+                size=sum(3+4*len(g[2]) for g in layer)
+                if size+used<=budget:
+                    selected.extend(layer); used+=size
+                elif kind==MOTORWAY:
+                    # Even the hard limit must not silently break motorways.
+                    raise ValueError("motorway layer too dense; zoom in")
+                continue
+            for g in layer:
+                size=3+4*len(g[2])
+                if used+size<=budget-2048:
+                    selected.append(g); used+=size
+    else:
+        for index,g in enumerate(ranked):
+            if cancelled and index%128==0 and cancelled():
+                return None
+            size=3+4*len(g[2])
+            if used+size<=budget:
+                selected.append(g)
+                used+=size
     out=bytearray()
     for index,(kind,name,pts,length) in enumerate(sorted(selected,key=lambda g:PRIORITY[g[0]])):
         if cancelled and index%128==0 and cancelled():
@@ -340,18 +406,30 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
     # Simple label placement: one label per name, along a long visible segment.
     boxes=[]
     names=set()
-    max_labels=20 if profile=="DHGR" else (12 if retro else 100)
-    charw, charh = (12,8) if profile=="DHGR" else ((5,7) if retro else (7,13))
+    max_labels=20 if dhgr else (12 if retro else 100)
+    charw, charh = (12,8) if dhgr else ((5,7) if retro else (7,13))
     if mpp < 45:
         for kind,name,pts,length in sorted(selected,key=lambda g:(-PRIORITY[g[0]],-g[3])):
             if not name or name in names or kind in WATER_KINDS or kind < LOCAL or len(boxes)>=max_labels:
                 continue
-            raw=name.encode("ascii","replace")[:(36 if profile=="DHGR" else 63)]
+            raw=name.encode("ascii","replace")[:(36 if dhgr else 63)]
             tw=len(raw)*charw
-            if length<tw*0.65:
+            if not rot_a2 and length<tw*0.65:
                 continue
             a,b=max(zip(pts,pts[1:]),key=lambda ab: math.hypot(ab[1][0]-ab[0][0],ab[1][1]-ab[0][1]))
-            if profile in ("X11R","X11F","X11FL"):
+            if rot_a2:
+                dx,dy=(b[0]-a[0])/2,b[1]-a[1]
+                if dx<0 or (dx==0 and dy>0): dx,dy=-dx,-dy
+                if math.hypot(dx,dy)<len(raw)*6: continue
+                theta=math.atan2(dy,dx)
+                bw,bh,bits=a2font.raster(raw.upper(),theta)
+                x=round((a[0]+b[0])/2+math.sin(theta)*14-bw/2)
+                y=round((a[1]+b[1])/2-math.cos(theta)*7-bh/2)
+                box=(x-2,y-2,x+bw+2,y+bh+2)
+                if not (0<=x<w and 0<=y<h and bh<256 and bw<=w): continue
+                record=struct.pack("<BBHHHB",5,wire_style(kind),x,y,bw,bh)
+                raw=bits
+            elif profile in ("X11R","X11F","X11FL"):
                 # Keep text upright (left-to-right in screen coordinates).
                 dx,dy=b[0]-a[0],b[1]-a[1]
                 if dx<0 or (dx==0 and dy>0):
@@ -408,7 +486,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.7 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.8 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -491,7 +569,7 @@ class Geocoder:
         return self.fetch(["reverse",self.reverse_url,a,b],self.reverse_url,params,convert)
 
 
-def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None):
+def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None, rotated=False):
     """Server-side viewport arithmetic for clients without floating point.
     dx/dy count quarter screen widths/heights; positive dy is north.
     """
@@ -510,7 +588,7 @@ def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None):
     lat_e6=max(-85051128,min(85051128,round(lat*1e6)))
     lon_e6=round(lon*1e6)
     span=max(10,min(10000000,span//2 if zoom==1 else (span*2 if zoom==-1 else span)))
-    payload=compile_map(data,lat_e6/1e6,lon_e6/1e6,span,560,184,"DHGR",cancelled)
+    payload=compile_map(data,lat_e6/1e6,lon_e6/1e6,span,560,184,"DHGRR" if rotated else "DHGR",cancelled)
     return lat_e6,lon_e6,span,payload
 
 
@@ -529,10 +607,10 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
-            if line.startswith(b"A2MAP "):
+            if line.startswith((b"A2MAP ",b"A2MAP2 ")):
                 args=line.decode("ascii").split()
                 if len(args)!=7: raise ValueError("A2MAP lat_e6 lon_e6 span dx dy zoom")
-                a,b,span,payload=a2_view(self.server.map,*map(int,args[1:]),cancelled=self.disconnected)
+                a,b,span,payload=a2_view(self.server.map,*map(int,args[1:]),cancelled=self.disconnected,rotated=args[0]=="A2MAP2")
                 if payload is not None:
                     self.wfile.write(("A2OK %d %d %d %d\n"%(a,b,span,len(payload))).encode("ascii")+payload)
                 return
@@ -596,7 +674,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.7 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.8 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

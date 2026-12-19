@@ -1,4 +1,4 @@
-# RetroMap A2 0.1 (experimental)
+# RetroMap A2 0.2 (experimental)
 
 Targets an enhanced Apple //e with 128 KiB RAM, ProDOS 8 2.4.x, a
 Uthernet-II card (W5100), and a monitor set to monochrome. This is
@@ -9,27 +9,31 @@ The //gs SHR backend is a future extension.
 
 1. Install the LLVM-MOS SDK with its Apple II platform
    (the compiler should be named `mos-apple2-clang`).
-2. Edit `config.h`: card slot, unused static client IPv4 address,
-   subnet mask, server IPv4 address, and port. On the same subnet a
-   zero gateway is fine; otherwise set it to the router address.
-   Set a unique MAC if using several clients. Optionally edit the
-   initial centre in signed integer microdegrees and width in metres.
+2. Edit the plain text `RETROMAP.CFG` sample, not the C header.
+   Choose the card slot, DHCP or static IPv4, MAC, server host and port,
+   and initial centre (signed microdegrees) and width (metres).
+   For static mode an unused IPv4 and subnet mask are required;
+   gateway and DNS are needed for off-subnet access and DNS respectively.
+   Copy as a ProDOS TXT file under the current ProDOS prefix (normally
+   alongside RETROMAP.SYSTEM). CR, LF and CRLF text accepted, up to
+   1023 bytes. Edit the file without rebuilding the program.
+   Keys are lowercase; blank lines and # comments are accepted.
 3. Run `make` in this directory. The expected output is
    `RETROMAP.SYSTEM` and a linker map (`retromap.map`).
 4. **Check the linker map:** `screens` must start at $4000 and
-   occupy $4000-$7FFF in main RAM. The program checks the address
+   occupy $4000-$6FFF in main RAM, with shadow_low at $1000-$1FFF. The program checks the address
    before drawing and returns safely if the layout differs.
    Code, other globals and the stack must not overlap these pages.
    The supplemental linker script dhgr.ld fixes the graphics section
    at $4000 and asserts its size. Selected non-inline functions
-   occupy .hightext beginning at $8000, before ordinary BSS. The
+   occupy .hightext beginning at $7000, after ordinary BSS and graphics. The
    raw SYS may include padding for the gap, but startup remains at
    $2000. Uses the SDK c_writeable and c_readonly region aliases.
    Check the map for overlap and ensure BSS/stack stay below ProDOS.
 5. Copy the executable to a ProDOS volume as a SYS ($FF) file and
    launch it as a system program.
 
-Start the version 0.7 server on your modern machine first:
+Start the version 0.8 server on your modern machine first:
 
     python3 mapserver.py --demo --bind 0.0.0.0
 
@@ -52,31 +56,39 @@ drawing/copying progress on the 40-column text screen.
 * ?: help, current centre and scale
 * Escape during fetch: cancel; Q or Escape at the map: exit
 
-Feature suppression occurs while decoding; in this first client a
-toggle re-fetches the display list rather than caching it. Labels
-are not tied to individual feature classes in the v1 wire protocol.
-No search/reverse geocoding or DHCP yet. Network setup resets the
-W5100, so it is not shared with another network stack.
+Feature suppression occurs while decoding; a toggle re-fetches the
+display list rather than caching it. Bitmap labels respect the class
+toggle. No search/reverse geocoding yet. DHCP obtains an address,
+subnet mask, gateway and DNS resolver at startup; no lease renewal
+during the session. DNS supports unicast IPv4 A answers (not mDNS,
+IPv6, or TCP fallback). Numeric IPv4 avoids DNS altogether. Network
+setup resets the W5100, so it is not shared with another network stack.
+Use a unique MAC for each client; the sample MAC is locally administered.
 
 ## Rendering and memory
 
 The client draws 560x184 map pixels and reserves the last eight lines
 for the credit and width readout. Thin/dotted/dashed/wide white lines
 distinguish map features. A 5x7 uppercase font with double-width
-pixels renders horizontal labels. Pan/zoom projection and placement
+pixels renders the footer. Street labels are rotated and rasterized
+on the server, then streamed as packed monochrome bitmaps. Pan/zoom projection and placement
 are server-side, including DHGR's pixel aspect correction.
 
 Each main/auxiliary HGR bank supplies alternating groups of seven
 horizontal bits. Main DHGR page 2 ($4000-$5FFF) is reserved as part of
-the C application's BSS. Auxiliary pixels are rendered to a second
-8 KiB shadow at $6000-$7FFF main. A small assembly routine copies it
+the C application's BSS. Auxiliary pixels are rendered to an 8 KiB split shadow: $1000-$1FFF
+and $6000-$6FFF main. Run as a standalone SYS program; low scratch is
+not appropriate with resident software using these pages. A small assembly routine copies it
 to auxiliary page 2 with RAMWRT AUX / RAMRD MAIN, interrupts
 temporarily disabled, and restores main writes before returning.
 C code and the stack are never accessed with the write bank switched.
 Using page 2, 80STORE is off. The program uses 40-column text page 1
 while rendering and switches to full-screen DHGR only on success.
 
-The server caps the bytecode at 8192 bytes. The application does not
+The new server profile targets a 32768-byte budget, preserving entire
+major-road classes (an over-budget motorway layer gives a clear error,
+not silently severed roadways). Same-style/name road fragments are
+joined at degree-two endpoints where possible. The application does not
 allocate a complete display-list buffer: it streams through a
 256-byte buffer, using W5100 socket 0 with 2 KiB TX and RX rings.
 The 16 KiB screen/shadow reservation trades memory for simpler and
@@ -84,20 +96,23 @@ faster per-pixel rendering. There is no floating point in the client.
 
 ## Apple II wire protocol
 
-    A2MAP lat_e6 lon_e6 span dx dy zoom\n
+    A2MAP2 lat_e6 lon_e6 span dx dy zoom\n
     A2OK lat_e6 lon_e6 span length\n<length bytes>
 
 The initial request has dx=dy=zoom=0. Positive dx is east, positive
 dy north; signed dx/dy are quarter-screen units (-4..4). Zoom is -1,
 0 or +1. The new centre and width are committed only after a valid
-complete map. The payload uses the existing version 1 binary protocol
-(END, POLYLINE, TEXT) with style IDs 1..8. Server returns ERR on
-invalid input. A2MAP is specifically a 560x184 DHGR viewport.
+complete map. The payload uses END and POLYLINE plus opcode 5,
+BITMAP_LABEL: u8 style; little-endian u16 x, y, width; u8 height;
+ceil(width/8)*height bytes, each row padded to a byte, MSB first.
+The old A2MAP (8 KiB, horizontal TEXT) remains accepted for 0.7.
+Server returns ERR on invalid input. A2MAP2 is a 560x184 DHGR viewport.
 
 ## Source layout
 
 * retromap.c: UI, viewport request, receive buffer, display/keyboard switches
-* w5100.c: hardware TCP (indirect mode); no IP65 dependency
+* w5100.c: hardware TCP and UDP (DHCP and DNS); no IP65 dependency
+* config.c / configio.s: config parser and ProDOS MLI file I/O
 * mapcore.c: wire decoder, line and font renderer, DHGR pixel mapping
 * auxcopy.s: only the auxiliary memory transfer
 
@@ -107,6 +122,8 @@ add a 320x200 colour backend and a server profile/viewport variant.
 
 Run `make test` here with a native C compiler to check pixel
 addressing and wire decoding. The top-level `make test` also tests
-the server and the new A2MAP exchange. These tests do not emulate
+the server and the new A2MAP2 exchange. Native tests also cover
+config parsing, DHCP packet fields, DNS compressed-name bounds, bitmap
+labels and major-road continuity. These tests do not emulate
 the W5100, Apple II soft switches, ProDOS loading or the actual 6502
 binary/linker. Those are the next validation steps on real hardware.

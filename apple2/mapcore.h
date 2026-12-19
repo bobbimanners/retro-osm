@@ -5,7 +5,9 @@
 #define SCREEN_H 192
 #define MAP_H 184
 #define PAGE_BYTES 8192
-extern uint8_t screens[2*PAGE_BYTES];
+#define SHADOW_HALF 4096
+extern uint8_t screens[PAGE_BYTES+SHADOW_HALF];
+extern uint8_t shadow_low[SHADOW_HALF];
 extern uint16_t map_lines, map_vertices, map_labels;
 void gfx_init(void);
 void gfx_clear(void);

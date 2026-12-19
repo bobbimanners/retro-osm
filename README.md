@@ -1,4 +1,4 @@
-# RetroMap 0.7 (Apple II client; X11 client unchanged from 0.5)
+# RetroMap 0.8 (Apple II improvements; X11 client unchanged from 0.5)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -8,9 +8,11 @@ are server-side.
 
 ## Quick start (synthetic map)
 
-Version 0.7 adds the experimental ProDOS Apple II client in [apple2/](apple2/README.md).
+Version 0.8 adds runtime configuration, DHCP/DNS, improved major-road
+continuity and rotated bitmap labels for the [ProDOS Apple II client](apple2/README.md).
+Install a2font.py alongside mapserver.py.
 Your existing v0.5 X11 client works unchanged; restart with the new mapserver.py.
-The listening message includes version 0.7.
+The listening message includes version 0.8.
 
 Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
 Client needs GCC, make, Xlib development headers with thread support, and POSIX pthreads.
