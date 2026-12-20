@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""RetroMap v0.11: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.12: compile OSM ways into a compact screen-space display list."""
 import argparse
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict, deque
+from array import array
+from itertools import chain
 from routing import RoadGraph, unit
 import a2font
 import hashlib
@@ -31,10 +33,10 @@ END, POLYLINE, TEXT, ROTEXT, STYLED_TEXT = 0, 1, 2, 3, 4
 # Style IDs (in draw order). Stroke widths/colors belong to the renderer.
 PARK, WATER, PATH, RAIL, LOCAL, SECONDARY, MAIN, MOTORWAY, SERVICE, PARKING = range(1, 11)
 # Internal hydrology classes; all map to the existing wire style WATER (2).
-WATER_DRAIN, WATER_RIVER, WATER_AREA, WATER_COAST = range(11,15)
-WATER_KINDS = {WATER,WATER_DRAIN,WATER_RIVER,WATER_AREA,WATER_COAST}
+WATER_DRAIN, WATER_RIVER, WATER_AREA, WATER_COAST, WATER_SHORE = range(11,16)
+WATER_KINDS = {WATER,WATER_DRAIN,WATER_RIVER,WATER_AREA,WATER_COAST,WATER_SHORE}
 # Draw and budget priority independent of wire style IDs.
-PRIORITY = {k:i for i,k in enumerate((PARK,WATER_DRAIN,WATER,WATER_RIVER,WATER_AREA,WATER_COAST,
+PRIORITY = {k:i for i,k in enumerate((PARK,WATER_DRAIN,WATER,WATER_RIVER,WATER_AREA,WATER_COAST,WATER_SHORE,
                                      PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY))}
 # Max ground metres per pixel for linear water features.
 WATER_LIMITS = {WATER_DRAIN:3, WATER:10, WATER_RIVER:60}
@@ -94,8 +96,9 @@ class Map:
         self.next_route = 1
         if not existing: self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
         self.features = []
+        self.water = None
 
-    def add(self, kind, name, points):
+    def add(self, kind, name, points, overview=None):
         if len(points) < 2:
             return
         xs, ys = zip(*points)
@@ -107,6 +110,7 @@ class Map:
             area=abs(sum((a[0]-ox)*(b[1]-oy)-(a[1]-oy)*(b[0]-ox)
                          for a,b in zip(points,points[1:])))*0.5
             extent=max(max(xs)-min(xs),max(ys)-min(ys))
+        if overview is not None: area,extent=overview
         self.features.append((kind, name, points, area, extent))
         self.db.execute("INSERT INTO bounds VALUES(?,?,?,?,?)", (i,min(xs),max(xs),min(ys),max(ys)))
 
@@ -114,7 +118,8 @@ class Map:
         rows = self.db.execute(
             "SELECT id FROM bounds WHERE maxx>=? AND minx<=? AND maxy>=? AND miny<=?",
             (x0,x1,y0,y1))
-        return (self.features[i] for (i,) in rows)
+        features=(self.features[i] for (i,) in rows)
+        return chain(features,self.water.query(x0,y0,x1,y1)) if self.water is not None else features
 
 
 def load_xml(stream, data):
@@ -171,6 +176,135 @@ def load_xml(stream, data):
     print("Loaded {:,} nodes, {:,} features; {:,} missing references".format(len(nodes),len(data.features),missing), flush=True)
     if missing:
         print("Warning: incomplete or non-node-first OSM input; some ways omitted.", file=sys.stderr)
+
+
+def stitch_shores(parts):
+    """Join only matching OSM node IDs; leave gaps and ambiguous junctions open."""
+    endpoints=defaultdict(set)
+    pending={}
+    for refs in parts:
+        if len(refs)<2: continue
+        if refs[0]==refs[-1]:
+            yield refs; continue
+        i=len(pending); pending[i]=refs
+        endpoints[refs[0]].add(i); endpoints[refs[-1]].add(i)
+    def take(i):
+        refs=pending.pop(i)
+        endpoints[refs[0]].remove(i); endpoints[refs[-1]].remove(i)
+        return refs
+    while pending:
+        run=deque(take(next(iter(pending))))
+        for at_start in (False,True):
+            while run[0]!=run[-1]:
+                node=run[0] if at_start else run[-1]
+                choices=endpoints[node]
+                if len(choices)!=1: break
+                refs=take(next(iter(choices)))
+                if at_start:
+                    if refs[-1]!=node: refs=refs[::-1]
+                    run.extendleft(reversed(refs[:-1]))
+                else:
+                    if refs[0]!=node: refs=refs[::-1]
+                    run.extend(refs[1:])
+        yield list(run)
+
+def shore_parts(refs,nodes):
+    run=[]
+    for n in refs:
+        if n in nodes:
+            run.append(n)
+        else:
+            if len(run)>1: yield run
+            run=[]
+    if len(run)>1: yield run
+
+def geometry_bounds(parts):
+    x0=y0=math.inf
+    x1=y1=-math.inf
+    for pts in parts:
+        for x,y in pts:
+            x0=min(x0,x); x1=max(x1,x); y0=min(y0,y); y1=max(y1,y)
+    if x0==math.inf: return 0.,0.
+    # Bounding box proxy ONLY for incomplete shorelines; not a polygon area.
+    return (x1-x0)*(y1-y0),max(x1-x0,y1-y0)
+
+def water_relation(tags):
+    if tags.get("type") not in ("multipolygon","boundary"): return False
+    if tags.get("water") in ("stream","ditch","drain"): return False
+    return (tags.get("natural")=="water" or tags.get("water") in ("lake","reservoir","pond","river","canal","lagoon","oxbow")
+            or tags.get("waterway")=="riverbank" or tags.get("landuse")=="reservoir")
+
+def read_water_xml(stream):
+    """Hydrology-only pass. The base road graph and its cache remain untouched."""
+    layer=Map()
+    nodes={}; ways={}; relations=0; missing=0; open_runs=0
+    start=last=time.monotonic(); count=0
+    events=ET.iterparse(stream,events=("start","end"))
+    _,root=next(events); depth=1
+    for event,elem in events:
+        if event=="start":
+            depth+=1; continue
+        if depth==2:
+            count+=1
+            if count%8192==0 and time.monotonic()-last>=2:
+                last=time.monotonic()
+                print(f"  Water import: {len(nodes):,} nodes, {len(ways):,} ways, {relations:,} relations ({last-start:.0f}s)",flush=True)
+            if elem.tag=="node":
+                nodes[int(elem.attrib["id"])]=project(float(elem.attrib["lat"]),float(elem.attrib["lon"]))
+            elif elem.tag=="way":
+                ways[int(elem.attrib["id"])]=array("q",(int(n.attrib["ref"]) for n in elem.findall("nd")))
+            elif elem.tag=="relation":
+                tags={t.attrib["k"]:t.attrib["v"] for t in elem.findall("tag")}
+                if water_relation(tags):
+                    relations+=1
+                    roles={"outer":[], "inner":[]}
+                    for member in elem.findall("member"):
+                        role=member.get("role") or "outer"
+                        if role not in roles or member.get("type")!="way": continue
+                        refs=ways.get(int(member.attrib["ref"]))
+                        if refs is None:
+                            missing+=1; continue
+                        roles[role].extend(shore_parts(refs,nodes))
+                    outer=list(stitch_shores(roles["outer"]))
+                    inner=list(stitch_shores(roles["inner"]))
+                    outer_points=[[nodes[n] for n in r] for r in outer]
+                    overview=geometry_bounds(outer_points)
+                    # Open lake arcs occur along extract boundaries. Use the
+                    # available outer shore extent, but never draw a fake closure.
+                    lake_like=tags.get("water") not in ("river","canal") and tags.get("waterway")!="riverbank"
+                    name=tags.get("name","")
+                    for role,rings,geometries in (("outer",outer,outer_points),("inner",inner,([nodes[n] for n in r] for r in inner))):
+                        for refs,pts in zip(rings,geometries):
+                            if refs[0]==refs[-1] and len(refs)>=4:
+                                layer.add(WATER_AREA,name,pts)
+                            else:
+                                open_runs+=1
+                                proxy=overview if role=="outer" and lake_like else geometry_bounds([pts])
+                                # Rivers don't inherit the size of a relation
+                                # spanning hundreds of narrow fragments.
+                                layer.add(WATER_SHORE if lake_like else WATER_AREA,name,pts,proxy if lake_like else (0.,0.))
+            root.clear()
+        depth-=1
+    layer.db.commit()
+    print(f"Water relations: {relations:,}; {len(layer.features):,} shorelines ({open_runs:,} open), {missing:,} missing member ways",flush=True)
+    return layer
+
+def import_water(path):
+    print("Importing water multipolygons and available shoreline fragments...",flush=True)
+    if str(path).endswith(".pbf"):
+        # Keep referenced ways/nodes, including untagged shorelines.
+        cmd=["osmium","tags-filter",str(path),"r/natural=water","r/water=lake,reservoir,pond,river,canal,lagoon,oxbow",
+             "r/waterway=riverbank","r/landuse=reservoir","-f","osm"]
+        proc=subprocess.Popen(cmd,stdout=subprocess.PIPE)
+        try:
+            layer=read_water_xml(proc.stdout)
+        finally:
+            proc.stdout.close()
+            rc=proc.wait()
+            if rc: raise RuntimeError(f"osmium tags-filter exited with status {rc}")
+        return layer
+    with open(path,"rb") as stream:
+        return read_water_xml(stream)
 
 
 def import_map(path,routing=False):
@@ -253,15 +387,40 @@ def save_cache(path,key,data):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+def load_water(path,cache=None):
+    if not cache: return import_water(path)
+    sidecar=Path(str(cache)+".water.sqlite")
+    if sidecar.resolve() in (Path(path).resolve(),Path(cache).resolve()): raise ValueError("water cache must differ from source and base cache")
+    key="water-v1:"+cache_key(path,False)
+    if sidecar.exists():
+        layer=load_cache(sidecar,key,False)
+        if layer is not None:
+            print(f"Water cache hit: {len(layer.features):,} shorelines",flush=True)
+            return layer
+    layer=import_water(path)
+    if key!="water-v1:"+cache_key(path,False): raise ValueError("OSM file changed during water import")
+    print("Saving water shoreline cache...",flush=True)
+    save_cache(sidecar,key,layer)
+    return layer
+
 def load(path,routing=False,cache=None):
-    if not cache: return import_map(path,routing)
+    if not cache:
+        water=load_water(path)
+        data=import_map(path,routing)
+        data.water=water
+        return data
     cache=Path(cache).expanduser().resolve()
     if cache==Path(path).resolve(): raise ValueError("cache must differ from source")
     key=cache_key(path,routing)
+    # Load filtered hydrology first so its temporary node/way dictionaries
+    # are released before the much larger routing graph is restored.
+    water=load_water(path,cache)
+    if cache_key(path,routing)!=key: raise ValueError("OSM file changed during water import")
     if cache.exists():
         data=load_cache(cache,key,routing)
         if data is not None:
             print(f"Cache hit: {len(data.features):,} features"+(f", {len(data.graph.segments):,} road segments" if data.graph else ""),flush=True)
+            data.water=water
             return data
         print("Map cache stale; rebuilding...",flush=True)
     data=import_map(path,routing)
@@ -270,6 +429,7 @@ def load(path,routing=False,cache=None):
     print("Saving map and routing cache...",flush=True)
     save_cache(cache,key,data)
     print("Cache saved",flush=True)
+    data.water=water
     return data
 
 
@@ -433,7 +593,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None)
     allowed = {MOTORWAY}
     if mpp < 300: allowed.add(MAIN)
     if mpp < 100: allowed.update((SECONDARY, RAIL))
-    allowed.update((WATER_AREA,WATER_COAST))
+    allowed.update((WATER_AREA,WATER_COAST,WATER_SHORE))
     allowed.update(kind for kind,limit in WATER_LIMITS.items() if mpp<limit)
     if mpp < 30: allowed.add(LOCAL)
     if mpp < 22: allowed.add(PARK)
@@ -455,6 +615,11 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None)
             # At broader zooms, retain only water bodies with an appreciable
             # area and effective width on screen. A long narrow strip is not a lake.
             if area<16*scale*scale or area<1.5*extent*scale:
+                continue
+        if kind==WATER_SHORE and mpp>=8:
+            # Incomplete lake relations cannot supply true polygon area.
+            # Broad or very long observed shorelines remain recognizable.
+            if extent<8*scale or (area<16*scale*scale and extent<40*scale):
                 continue
         screen = [((x-x0)/scale,(y1-y)/yscale) for x,y in geometry]
         for pts in paths(screen,w,h):
@@ -604,7 +769,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.11 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.12 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -848,7 +1013,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.11 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.12 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

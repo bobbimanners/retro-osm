@@ -1,4 +1,4 @@
-# RetroMap 0.11 (offline A* routing, turn rules, directions and caching)
+# RetroMap 0.12 (major lake shorelines and mouse recentring)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -8,7 +8,7 @@ are server-side.
 
 ## Quick start (synthetic map)
 
-Version 0.11 extends local car routing with turn rules, directions and persistent map/graph caching.
+Version 0.12 adds water multipolygon shorelines and mouse recentring, retaining the offline routing features and persistent cache from 0.11.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -30,7 +30,7 @@ The synthetic map is centered at 43.75 N, 79.58 W, and is NOT actual Toronto
 data. No download is required. Keep the server running in its terminal.
 
 Arrow keys or H/J/K/L pan; +/- zoom by a factor of two; mouse wheel zooms;
-left click recenters; left drag pans on release; T toggles rotated versus
+left click, middle click or P centres on the mouse pointer; left drag pans on release; T toggles rotated versus
 horizontal street labels; R reloads; Q/Escape quits.
 
 ## Experimental car route planning
@@ -82,7 +82,8 @@ size, modification time, routing flag or schema version. It is written
 using a temporary sibling file and atomic replacement. Use a dedicated
 path with sufficient disk space (the cache can be substantially larger
 than the compressed PBF). If the cache becomes corrupt, delete it and
-restart. Import/restore timings for the real GTA extract are unmeasured.
+restart. Version 0.12 keeps the 0.11 base cache compatible and builds a separate
+shoreline cache named <cache>.water.sqlite on first use. Import/restore timings for the real GTA extract are unmeasured.
 
 Headless test (demo coordinates):
 
@@ -192,7 +193,9 @@ rather than loading all of Ontario into the Python process.
 Optional: retain only relevant tags (referenced nodes are retained by default).
 
     osmium tags-filter gta.osm.pbf w/highway w/railway w/waterway \
-        w/natural=water w/natural=coastline w/leisure=park w/landuse -o gta-map.osm.pbf
+        w/natural=water w/natural=coastline w/leisure=park w/landuse \
+        r/natural=water r/water=lake,reservoir,pond,river,canal,lagoon,oxbow \
+        r/waterway=riverbank r/landuse=reservoir r/type=restriction -o gta-map.osm.pbf
 
 Then run:
 
@@ -430,11 +433,21 @@ water polygons are drawn only at detailed zoom, because their area is unknown.
 At 12 m/px and above, water outlines also receive a 0.9-pixel Douglas-Peucker
 simplification and tiny water/park paths shorter than four screen pixels
 are suppressed. All filtering is approximate and adjustable in mapserver.py.
-The importer still supports ways only, not multipolygon relations (including
-some very large lake shorelines). A more complete multipolygon importer
-is future work. Existing client-side feature toggles still work for
+Version 0.12 also imports water multipolygon relations. For PBFs, an osmium
+tags-filter pass selects water relations and their referenced ways/nodes;
+for XML, a separate pass reads the source directly. Outer and inner member
+ways are joined by matching OSM node IDs, reversing member directions when
+needed. Closed outlines use their actual polygon area; incomplete lake
+shorelines use the observed relation extent and a bounding-box proxy to
+survive coarse zoom. Missing ways/nodes break chains, never create imaginary
+straight-line closures. Tiny islands and short fragments are still filtered.
+The separate shoreline cache is created without rebuilding the 0.11 road
+graph cache. A clipped regional extract may only supply part of an
+international lake's shore; a complete source extract is needed for its full
+outline. No filled polygons or nested relation assembly are provided.
+Existing client-side feature toggles still work for
 features sent by the server. These are deliberately simple thresholds to tune
-with real-world maps. At the widest levels only major highways remain.
+with real-world maps. At the widest levels only major highways and substantial water outlines remain.
 
 ## Testing
 
@@ -463,8 +476,9 @@ tested on your machine; the XML importer and network path were exercised.
 
 ## Deliberate limitations
 
-- Ways only; no relations/multipolygons, polygons with holes, filled areas,
-  buildings, or point features. Parks and water areas are outlines.
+- Water multipolygon member ways and node-via turn restrictions supported;
+  other multipolygons, nested relations, filled areas, buildings and point
+  features are not rendered. Parks and water areas are outlines.
 - Simple screen-space feature filtering and exact-collinear simplification,
   not full Douglas–Peucker or topology preservation.
 - Simple straight-segment labels with optional rotation; no curved text or Unicode.
@@ -473,10 +487,10 @@ tested on your machine; the XML importer and network path were exercised.
 - Cooperative background map fetching/rendering; no real-time drag animation.
   Actual X11 thread behaviour and performance need testing on the target.
 - Local/regional Web Mercator maps; no antimeridian wrapping or polar maps.
-- Optional forward and reverse online geocoding; no routing yet. Nothing is
+- Optional forward and reverse online geocoding; offline experimental routing. Nothing is
   fetched from public tile servers.
-- There is no Apple II client yet; HGR is a real server output profile
-  intended to keep future implementation simple.
+- Apple II DHGR client and server-side viewport support; HGR/SHR profiles
+  are also available for experimentation.
 
 OSM data are (c) OpenStreetMap contributors, available under ODbL.
 See https://www.openstreetmap.org/copyright. The example synthetic data

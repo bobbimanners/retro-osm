@@ -174,6 +174,66 @@ class TestMap(unittest.TestCase):
         self.assertEqual(m.simplify_screen([(0,0),(1,1),(2,0),(3,0)],1.1),[(0,0),(3,0)])
         self.assertEqual(m.simplify_screen([(0,0),(1,5),(2,0)],0.9),[(0,0),(1,5),(2,0)])
 
+    def test_water_multipolygon_and_partial_shore(self):
+        fixture=b"""<osm version="0.6">
+        <node id="1" lat="-1" lon="-1"/><node id="2" lat="-1" lon="1"/>
+        <node id="3" lat="1" lon="1"/><node id="4" lat="1" lon="-1"/>
+        <node id="5" lat="0.01" lon="0.01"/><node id="6" lat="0.01" lon="-0.01"/>
+        <node id="7" lat="-0.01" lon="-0.01"/><node id="8" lat="-0.01" lon="0.01"/>
+        <node id="9" lat="-1" lon="2"/><node id="10" lat="1" lon="2"/>
+        <node id="11" lat="1" lon="3"/><node id="12" lat="-1" lon="3"/>
+        <way id="10"><nd ref="1"/><nd ref="2"/></way>
+        <way id="11"><nd ref="3"/><nd ref="2"/></way>
+        <way id="12"><nd ref="3"/><nd ref="4"/></way>
+        <way id="13"><nd ref="1"/><nd ref="4"/></way>
+        <way id="14"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/></way>
+        <way id="15"><nd ref="9"/><nd ref="10"/><nd ref="11"/><nd ref="999"/><nd ref="12"/><nd ref="9"/></way>
+        <relation id="100"><member type="way" ref="11" role="outer"/><member type="way" ref="10" role="outer"/>
+          <member type="way" ref="13" role="outer"/><member type="way" ref="12" role="outer"/><member type="way" ref="14" role="inner"/>
+          <tag k="type" v="multipolygon"/><tag k="natural" v="water"/><tag k="name" v="Big Lake"/></relation>
+        <relation id="101"><member type="way" ref="15" role="outer"/><member type="way" ref="888" role="outer"/>
+          <tag k="type" v="multipolygon"/><tag k="water" v="lake"/><tag k="name" v="Cut Lake"/></relation>
+        <relation id="102"><member type="way" ref="15" role="outer"/>
+          <tag k="type" v="multipolygon"/><tag k="water" v="stream"/><tag k="name" v="Creek"/></relation>
+        </osm>"""
+        layer=m.read_water_xml(io.BytesIO(fixture))
+        self.assertEqual(len(layer.features),3)
+        outer,inner,part=layer.features
+        self.assertEqual(outer[0],m.WATER_AREA)
+        self.assertEqual(outer[2][0],outer[2][-1])
+        self.assertEqual(len(outer[2]),5)
+        self.assertGreater(outer[3],1e10)
+        self.assertEqual(inner[0],m.WATER_AREA)
+        self.assertEqual(part[0],m.WATER_SHORE)
+        self.assertNotEqual(part[2][0],part[2][-1])
+        self.assertEqual(set(part[2]),{m.project(-1,2),m.project(1,2),m.project(1,3),m.project(-1,3)})
+        # No invented connection from either end of the missing way.
+        self.assertEqual({part[2][0],part[2][-1]},{m.project(1,3),m.project(-1,3)})
+        data=m.Map();data.water=layer
+        for profile,w,h in (("X11F",1000,600),("DHGRR",560,184)):
+            rows=parse(m.compile_map(data,0,1,1000000,w,h,profile),w,h)
+            self.assertGreaterEqual(len(rows),2)
+            self.assertTrue(all(r[0]==m.WATER for r in rows))
+        # Simulate an existing 0.11 cache: no relation data in the base.
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"sample.osm");cache=os.path.join(d,"old.sqlite")
+            with open(path,"wb") as f: f.write(fixture)
+            base=m.import_map(path,True)
+            m.save_cache(cache,m.cache_key(path,True),base)
+            old_stat=os.stat(cache)
+            for _ in range(2):
+                loaded=m.load(path,True,cache)
+                self.assertEqual(len(loaded.water.features),3)
+                self.assertEqual(len(list(loaded.query(-1e6,-1e6,1e6,1e6))),3)
+                loaded.db.close();loaded.water.db.close()
+            self.assertEqual(os.stat(cache).st_mtime_ns,old_stat.st_mtime_ns)
+            self.assertTrue(os.path.isfile(cache+".water.sqlite"))
+
+    def test_shore_join_by_id(self):
+        self.assertEqual(list(m.stitch_shores([[2,3],[2,1],[4,3],[1,4]])),[[2,3,4,1,2]])
+        # Touching unrelated geometry is never joined purely by coordinates.
+        self.assertEqual(len(list(m.stitch_shores([[1,2],[3,4]]))),2)
+
     def test_budget_and_lod(self):
         data=m.demo()
         for profile,w,h in (("X11",800,578),("X11R",800,578),("X11F",800,578),("HGR",280,192),("SHR",320,200)):
@@ -249,7 +309,7 @@ class TestMap(unittest.TestCase):
                         self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.11",seen[0][2])
+                self.assertIn("RetroMap/0.12",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
                     sock.sendall(b"A2FIND Missing\n")

@@ -94,15 +94,15 @@
     208a     208a        0     1                 __after_main
     208d     208d        0     1         _fini = .
     208d     208d        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    208e     208e       42     1         /tmp/auxcopy-ba18b7.o:(.text)
+    208e     208e       42     1         /tmp/auxcopy-ce61f7.o:(.text)
     208e     208e        0     1                 copy_aux
-    20d0     20d0       5d     1         /tmp/configio-2eb71a.o:(.text)
+    20d0     20d0       5d     1         /tmp/configio-062767.o:(.text)
     20d0     20d0        0     1                 config_read
     2109     2109        0     1                 cfg_ok
     210b     210b        0     1                 cfg_save
     2121     2121        0     1                 cfg_closed
     2122     2122        0     1                 cfg_done
-    212d     212d       33     1         /tmp/w5100io-3b3008.o:(.text)
+    212d     212d       33     1         /tmp/w5100io-56b355.o:(.text)
     212d     212d        0     1                 wiz_set_slot
     2137     2137        0     1                 wiz_get_mode
     213e     213e        0     1                 wiz_set_mode
@@ -200,13 +200,13 @@
     3982     3982       fc     1                 letters
     3a7e     3a7e       34     1 .data
     3a7e     3a7e        0     1         __data_start = .
-    3a7e     3a7e       1e     1         /tmp/configio-2eb71a.o:(.data)
+    3a7e     3a7e       1e     1         /tmp/configio-062767.o:(.data)
     3a7e     3a7e        0     1                 config_stage
     3a7f     3a7f        0     1                 cfg_name
     3a8c     3a8c        0     1                 cfg_open
     3a92     3a92        0     1                 cfg_read
     3a9a     3a9a        0     1                 cfg_close
-    3a9c     3a9c        1     1         /tmp/w5100io-3b3008.o:(.data)
+    3a9c     3a9c        1     1         /tmp/w5100io-56b355.o:(.data)
     3a9c     3a9c        0     1                 wiz_index
     3a9d     3a9d        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
     3a9d     3a9d        2     1                 visible

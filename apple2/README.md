@@ -36,7 +36,7 @@ The //gs SHR backend is a future extension.
 5. Copy the executable to a ProDOS volume as a SYS ($FF) file and
    launch it as a system program.
 
-Start the version 0.11 server on your modern machine first:
+Start the version 0.12 server on your modern machine first:
 
     python3 mapserver.py --demo --bind 0.0.0.0
 

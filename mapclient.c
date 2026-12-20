@@ -841,10 +841,12 @@ static void consume(void)
 }
 static void redraw(void) { submit(JOB_MAP,0,0,0); }
 static void refresh(void) { submit(JOB_MAP,0,0,0); }
-static void lookup_pointer(int x,int y)
+/* Use the actual displayed viewport, not a newer outstanding render. */
+static int pointer_coordinates(int x,int y,double *latitude,double *longitude)
 {
     double scale,a,b,merc;
-    if(!backing || x<0 || y<0 || x>=displayed.width || y>=displayed.height || y>=ui.height) return;
+    if(!backing || x<0 || y<0 || x>=displayed.width || y>=displayed.height ||
+       x>=ui.width || y>=ui.height) return 0;
     scale=displayed.span/cos(displayed.lat*PI/180.0)/displayed.width;
     b=displayed.lon+(x-displayed.width/2.0)*scale/EARTH*180.0/PI;
     merc=log(tan(PI/4.0+displayed.lat*PI/360.0))+(displayed.height/2.0-y)*scale/EARTH;
@@ -853,6 +855,19 @@ static void lookup_pointer(int x,int y)
     if(a<-MAXLAT) a=-MAXLAT;
     while(b>180) b-=360;
     while(b<-180) b+=360;
+    *latitude=a; *longitude=b; return 1;
+}
+static int center_pointer(int x,int y)
+{
+    double a,b;
+    if(!pointer_coordinates(x,y,&a,&b)) return 0;
+    ui.lat=a; ui.lon=b; ui.span=displayed.span;
+    return 1;
+}
+static void lookup_pointer(int x,int y)
+{
+    double a,b;
+    if(!pointer_coordinates(x,y,&a,&b)) return;
     ui.lat=displayed.lat; ui.lon=displayed.lon; ui.span=displayed.span;
     dest_set=1; dest_lat=ui.marker_lat=a; dest_lon=ui.marker_lon=b; ui.marker_on=1;
     route_notice[0]=0; dest_notice[0]=0;
@@ -939,7 +954,7 @@ static int gui(void)
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.11");
+    XStoreName(dpy,win,"RetroMap 0.12");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -1032,12 +1047,14 @@ static int gui(void)
             else if(key==XK_c) { ui.route_id=0; step_count=0; route_notice[0]=0; redraw(); }
             else if(key==XK_m) { ui.marker_on=0; dest_set=0; dest_notice[0]=0; redraw(); }
             else if(key==XK_i) lookup_pointer(ev.xkey.x,ev.xkey.y);
+            else if(key==XK_p) changed=center_pointer(ev.xkey.x,ev.xkey.y);
             else if(key==XK_r) submit(JOB_MAP,1,0,0);
             break;
         case ButtonPress:
             if(search_mode) break;
             if(ev.xbutton.y>=ui.height) break;
             if(ev.xbutton.button==Button3) lookup_pointer(ev.xbutton.x,ev.xbutton.y);
+            else if(ev.xbutton.button==Button2) changed=center_pointer(ev.xbutton.x,ev.xbutton.y);
             else if(ev.xbutton.button==Button4) { zoom(.5); changed=1; }
             else if(ev.xbutton.button==Button5) { zoom(2); changed=1; }
             else if(ev.xbutton.button==Button1) {
@@ -1051,9 +1068,11 @@ static int gui(void)
             if(drag && ev.xbutton.button==Button1) {
                 drag=0;
                 if(abs(ev.xbutton.x-sx)+abs(ev.xbutton.y-sy)<5)
-                    pan((sx-ui.width/2.0)/ui.width,(ui.height/2.0-sy)/ui.height);
-                else pan((sx-ev.xbutton.x)/(double)ui.width,(ev.xbutton.y-sy)/(double)ui.height);
-                changed=1;
+                    changed=center_pointer(sx,sy);
+                else {
+                    pan((sx-ev.xbutton.x)/(double)ui.width,(ev.xbutton.y-sy)/(double)ui.height);
+                    changed=1;
+                }
             }
             break;
         case ClientMessage: if((Atom)ev.xclient.data.l[0]==wmdelete) quit=1; break;
