@@ -6,6 +6,21 @@ The ANSI C client is plain Xlib over POSIX TCP sockets. No GTK, SDL, OpenGL,
 HTTP or JSON. All projection, clipping, feature selection and label placement
 are server-side.
 
+Components:
+- Python map server with OSM data
+- X11 map viewer app `retromap`, runs on modern or ancient Linux
+- Apple //e map view for ProDOS, using DHGR monochrome mode
+
+<p align="center">
+  <img src="Images/screenshot1.png" alt="X11 Screenshot 1" width="30%">
+  <img src="Images/screenshot2.png" alt="X11 Screenshot 2" width="30%">
+  <img src="Images/screenshot3.png" alt="X11 Screenshot 3" width="30%">
+</p>
+<p align="center">
+  <img src="Images/apple2_screenshot1.jpeg" alt="Apple //e Screenshot 1" width="45%">
+  <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
+</p>
+
 ## Quick start (synthetic map)
 
 Version 0.12 adds water multipolygon shorelines and mouse recentring, retaining the offline routing features and persistent cache from 0.11.
