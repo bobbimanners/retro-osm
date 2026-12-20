@@ -1,0 +1,11 @@
+#!/bin/sh
+
+wget https://download.geofabrik.de/north-america/canada/ontario/ontario-latest.osm.pbf
+
+osmium extract -b -80.0,43.4,-79.0,44.1 \
+    --strategy complete_ways ontario-latest.osm.pbf -o gta.osm.pbf
+
+osmium tags-filter gta.osm.pbf w/highway w/railway w/waterway \
+    w/natural=water w/natural=coastline w/leisure=park w/landuse -o gta-map.osm.pbf
+
+
