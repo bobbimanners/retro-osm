@@ -21,19 +21,22 @@ The //gs SHR backend is a future extension.
 3. Run `make` in this directory. The expected output is
    `RETROMAP.SYSTEM` and a linker map (`retromap.map`).
 4. **Check the linker map:** `screens` must start at $4000 and
-   occupy $4000-$6FFF in main RAM, with shadow_low at $1000-$1FFF. The program checks the address
+   occupy $4000-$69FF in main RAM, with shadow_low at $0800-$1DFF. The program checks the address
    before drawing and returns safely if the layout differs.
    Code, other globals and the stack must not overlap these pages.
    The supplemental linker script dhgr.ld fixes the graphics section
    at $4000 and asserts its size. Selected non-inline functions
-   occupy .hightext beginning at $7000, after ordinary BSS and graphics. The
+   occupy .hightext beginning at $6A00, after ordinary BSS and graphics. The
    raw SYS may include padding for the gap, but startup remains at
    $2000. Uses the SDK c_writeable and c_readonly region aliases.
-   Check the map for overlap and ensure BSS/stack stay below ProDOS.
+   The .lowscratch section at $1E00-$1FFF holds initialized-at-runtime
+   row offsets and the reply header; it is not included in the SYS load image.
+   Check ordinary BSS ends before $4000 and .noinit ends by $AF00
+   (the SDK software stack still occupies $AF00-$BEFF).
 5. Copy the executable to a ProDOS volume as a SYS ($FF) file and
    launch it as a system program.
 
-Start the version 0.9 server on your modern machine first:
+Start the version 0.10 server on your modern machine first:
 
     python3 mapserver.py --demo --bind 0.0.0.0
 
@@ -44,6 +47,23 @@ or
 The existing X11 client remains compatible. Use a trusted LAN; this
 is unauthenticated TCP. The Apple II will show connection/request/
 drawing/copying progress on the 40-column text screen.
+
+## Optional experimental routing
+
+The default build retains the normal map and search features. To enable
+routing controls, run:
+
+    make clean
+    make A2_ROUTING=1
+
+This optional code has host-side parser tests but has not been linked with
+the LLVM-MOS Apple II SDK or tested on hardware. It may exceed the remaining
+low/high memory space. If so, use the default build while we optimize it.
+Start the server with --routing. Use O to record the current map centre,
+F or pan to find the destination, D for fastest or S for shortest route.
+A result screen shows distance (metres) and estimated time (seconds).
+Press a key to see the route as a thicker line, then C to clear. ESC
+cancels the network request. See ../README.md for important routing limits.
 
 ## Keys
 
@@ -97,8 +117,8 @@ are server-side, including DHGR's pixel aspect correction.
 
 Each main/auxiliary HGR bank supplies alternating groups of seven
 horizontal bits. Main DHGR page 2 ($4000-$5FFF) is reserved as part of
-the C application's BSS. Auxiliary pixels are rendered to an 8 KiB split shadow: $1000-$1FFF
-and $6000-$6FFF main. Run as a standalone SYS program; low scratch is
+the C application's reserved memory. Auxiliary pixels are rendered to an 8 KiB split shadow: $0800-$1DFF
+and $6000-$69FF main. The 512-byte $1E00-$1FFF region houses runtime scratch. Run as a standalone SYS program; low scratch is
 not appropriate with resident software using these pages. A small assembly routine copies it
 to auxiliary page 2 with RAMWRT AUX / RAMRD MAIN, interrupts
 temporarily disabled, and restores main writes before returning.

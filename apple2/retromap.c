@@ -16,10 +16,17 @@ extern uint8_t test_key(void);
 #define SW(a) (IO(a)=0)
 extern void copy_aux(void);
 static int32_t latitude,longitude,span;
+#ifdef A2_ROUTING
+static int32_t origin_lat,origin_lon,route_id;
+static uint8_t origin_set;
+#endif
 static uint16_t visible=0x01fe;
 static uint8_t labels=1;
 static uint8_t rx[256];
-static char header[128],command[100],status[64];
+static char header[128] LOWSCRATCH;
+/* A sent command is never needed while formatting status text. */
+static char command[100];
+#define status command
 static uint16_t rxpos,rxlen;
 static const char *map_error;
 static void text_mode(void)
@@ -118,22 +125,12 @@ static HIGH void net_diag(void)
     }
     *p=0;textline(13,status);
 }
-static __attribute__((noinline)) int parse_number(const char **p,int32_t *out)
+static HIGH int parse_view(const char **p,int32_t *r)
 {
-    const char *s=*p;
-    uint32_t n=0,limit=2147483647UL;
-    uint8_t neg=0,d;
-    while(*s==' ') ++s;
-    if(*s=='-') { neg=1; s++; }
-    if(*s<'0'||*s>'9') return 0;
-    while(*s>='0'&&*s<='9') {
-        d=(uint8_t)(*s++-'0');
-        if(n>limit/10 || (n==limit/10 && d>limit%10)) return 0;
-        n=n*10+d;
-    }
-    if(*s && *s!=' ') return 0;
-    *out=neg?-(int32_t)n:(int32_t)n;
-    *p=s; return 1;
+    return parse_number(p,r) && parse_number(p,r+1) && parse_number(p,r+2)
+        && r[0]>=-85051128L && r[0]<=85051128L
+        && r[1]>=-180000000L && r[1]<=180000000L
+        && r[2]>=10 && r[2]<=10000000L;
 }
 int stream_get(void)
 {
@@ -157,14 +154,18 @@ static __attribute__((noinline)) int read_header(void)
 }
 static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t dy,int8_t zoom)
 {
-    int32_t a,b,s,n;
+    int32_t r[3],n;
     const char *p;
     char *q=command;
     map_error="INVALID SERVER REPLY";
     q=append(q,"A2MAP2 "); q=number(q,latitude); *q++=' ';
     q=number(q,longitude); *q++=' '; q=number(q,span); *q++=' ';
     q=number(q,dx); *q++=' '; q=number(q,dy); *q++=' ';
-    q=number(q,zoom); q=append(q,"\n");
+    q=number(q,zoom);
+#ifdef A2_ROUTING
+    if(route_id) { *q++=' '; q=number(q,route_id); }
+#endif
+    q=append(q,"\n");
     text_mode(); textclear();
     textline(0,"RETROMAP A2 0.3 - UTHERNET II");
     textline(2,"CONNECTING... ESC CANCELS");
@@ -175,14 +176,12 @@ static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t
     if(!read_header()) { map_error=net_error?net_error:"BAD HEADER"; goto bad; }
     if(strncmp(header,"A2OK ",5)) { map_error=header; goto bad; }
     p=header+5;
-    if(!parse_number(&p,&a)||!parse_number(&p,&b)||!parse_number(&p,&s)||!parse_number(&p,&n)
-       || *p || a<-85051128L || a>85051128L || b<-180000000L || b>180000000L
-       || s<10 || s>10000000L || n<1 || n>32768) goto bad;
+    if(!parse_view(&p,r)||!parse_number(&p,&n)|| *p || n<1 || n>32768) goto bad;
     textline(4,"DRAWING... ESC CANCELS");
     gfx_clear();
     if(!map_render((uint16_t)n,visible,labels)) { map_error="MAP CANCELLED OR TRUNCATED"; goto bad; }
     net_close();
-    latitude=a; longitude=b; span=s;
+    latitude=r[0]; longitude=r[1]; span=r[2];
     q=append(status,"(C) OPENSTREETMAP CONTRIBUTORS "); q=number(q,span);
     q=append(q,"M F?");
     gfx_text(0,191,status);
@@ -230,11 +229,7 @@ static HIGH int search(void)
     for(i=0;i<count;i++) {
         if(!read_header())goto bad;
         p=header;
-        if(!parse_number(&p,&result[i][0])||!parse_number(&p,&result[i][1])||
-           !parse_number(&p,&result[i][2])|| *p!=' ' || !p[1] ||
-           result[i][0]<-85051128L||result[i][0]>85051128L||
-           result[i][1]<-180000000L||result[i][1]>180000000L||
-           result[i][2]<10||result[i][2]>10000000L)goto bad;
+        if(!parse_view(&p,result[i]) || *p!=' ' || !p[1])goto bad;
         /* Reuse the separator and last span digit as the result prefix. */
         label=(char *)p-1;
         label[0]=(char)('1'+i);label[1]=' ';
@@ -262,6 +257,41 @@ bad:
     (void)key();
     return 0;
 }
+#ifdef A2_ROUTING
+static HIGH int route_plan(uint8_t shortest)
+{
+    int32_t r[6];
+    uint8_t i;
+    const char *p,*err="INVALID ROUTE REPLY";
+    char *q;
+    text_mode(); textclear();
+    if(!origin_set) {
+        textline(0,"SET ORIGIN WITH O FIRST");
+        goto wait;
+    }
+    textline(0,"CALCULATING ROUTE... ESC CANCELS");
+    q=append(command,shortest?"ROUTE shortest ":"ROUTE fastest ");
+    q=number(q,origin_lat); *q++=' '; q=number(q,origin_lon); *q++=' ';
+    q=number(q,latitude); *q++=' '; q=number(q,longitude); q=append(q,"\n");
+    if(!net_open() || !net_send((const uint8_t *)command,(uint16_t)(q-command))) { err=net_error; goto bad; }
+    rxpos=rxlen=0;
+    if(!read_header()) { err=net_error; goto bad; }
+    if(strncmp(header,"ROUTED ",7)) { err=header; goto bad; }
+    p=header+7;
+    for(i=0;i<3;i++) if(!parse_number(&p,&r[i])) goto bad;
+    if(r[0]<=0 || r[1]<0 || r[2]<0 || !parse_view(&p,r+3) || *p) goto bad;
+    net_close();
+    route_id=r[0]; latitude=r[3]; longitude=r[4]; span=r[5];
+    q=append(status,"DISTANCE M: "); number(q,r[1]); textline(2,status);
+    q=append(status,"TIME SEC: "); number(q,r[2]); textline(3,status);
+    textline(5,"PRESS ANY KEY FOR MAP"); (void)key();
+    return 1;
+bad:
+    net_close(); textline(2,err?err:"ROUTE FAILED");
+wait:
+    textline(5,"PRESS ANY KEY TO RETURN"); (void)key(); return 0;
+}
+#endif
 static __attribute__((section(".hightext"),noinline)) void help(void)
 {
     char *p=status;
@@ -278,6 +308,10 @@ static __attribute__((section(".hightext"),noinline)) void help(void)
     p=append(status,"LON E6 "); p=number(p,longitude); textline(11,status);
     p=append(status,"WIDTH M "); p=number(p,span); textline(12,status);
     textline(15,"(C) OPENSTREETMAP CONTRIBUTORS");
+#ifdef A2_ROUTING
+    textline(17,"O ORIGIN  D FASTEST  S SHORTEST");
+    textline(18,"C CLEAR ROUTE");
+#endif
     (void)key();
 }
 int main(void)
@@ -287,7 +321,7 @@ int main(void)
     text_mode(); textclear();
     /* The linker must reserve exactly the main DHGR page, never overwrite
      * program code, data or stack. Fail safely if the SDK layout differs. */
-    if((uintptr_t)screens!=0x4000u || (uintptr_t)shadow_low!=0x1000u) {
+    if((uintptr_t)screens!=0x4000u || (uintptr_t)shadow_low!=0x0800u) {
         textline(0,"DHGR / SHADOW LAYOUT ERROR");
         textline(2,"CHECK RETROMAP.MAP / LINKER LAYOUT");
         textline(4,"PRESS ANY KEY TO RETURN");
@@ -325,6 +359,21 @@ int main(void)
                 else { textclear();textline(0,"R RETRY  F FIND  Q QUIT"); }
                 continue;
             }
+#ifdef A2_ROUTING
+            if(c=='O') {
+                origin_lat=latitude; origin_lon=longitude; origin_set=1;
+                text_mode(); textclear(); textline(0,"ORIGIN SET. PRESS ANY KEY");
+                (void)key();
+                if(ok)graphics_mode();
+                continue;
+            }
+            if(c=='D'||c=='S') {
+                if(route_plan(c=='S'))break;
+                if(ok)graphics_mode();
+                continue;
+            }
+            if(c=='C') { route_id=0; break; }
+#endif
             if(c=='H'||c==8) dx=-1;
             else if(c=='L'||c==21) dx=1;
             else if(c=='K'||c==11) dy=1;

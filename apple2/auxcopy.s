@@ -4,20 +4,20 @@
         .globl __rc3
         .globl __rc4
         .globl __rc5
-/* Copy split shadow $1000-$1FFF, $6000-$6FFF to $4000-$5FFF in aux.
+/* Copy split shadow $0800-$1DFF, $6000-$69FF to $4000-$5FFF in aux.
  * 80STORE OFF,
  * RAMRD MAIN, ALTZP MAIN. No C code, stack in main, interrupts masked while
  * RAMWRT=AUX. RC2..RC5 are caller-saved under the LLVM-MOS C ABI. */
 copy_aux:
         lda #$00
         sta __rc2
-        lda #$10
+        lda #$08
         sta __rc3
         lda #$00
         sta __rc4
         lda #$40
         sta __rc5
-        ldx #$10
+        ldx #$16
         ldy #$00
         php
         sei
@@ -36,7 +36,7 @@ copy_aux:
         beq 2f
         lda #$60
         sta __rc3
-        ldx #$10
+        ldx #$0a
         bne 1b
 2:
         sta $c004

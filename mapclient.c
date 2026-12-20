@@ -27,7 +27,7 @@
 #define MAXLAT 85.05112878
 #define FOOTER 84
 #define ALL_STYLES 0x7feU
-#define SHOWN(k) (visible & (1U<<(k)))
+#define SHOWN(k) ((k)==11 || (visible & (1U<<(k))))
 
 static const char *host="127.0.0.1";
 static int port=8765;
@@ -38,6 +38,7 @@ static unsigned char *payload;
 static size_t payload_len;
 static unsigned long lines,vertices,labels,rotated;
 static int payload_version;
+static long route_id;
 static const char *profile="X11F";
 #define FINDMAX 5
 #define QUERYMAX 240
@@ -47,8 +48,8 @@ static int result_count;
 static unsigned int visible=ALL_STYLES;
 static int labels_on=1;
 static unsigned long shown_lines,shown_vertices,shown_labels;
-static unsigned long class_lines[11],class_vertices[11];
-static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking"};
+static unsigned long class_lines[12],class_vertices[12];
+static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking","route"};
 
 /* A single worker owns the network socket, decoder state and render target.
  * The event thread owns the displayed frame and its own X GC. */
@@ -59,9 +60,10 @@ struct view {
     const char *profile;
     unsigned int visible;
     int labels_on,marker_on;
+    long route_id;
     double marker_lat,marker_lon;
 };
-enum { JOB_MAP=1, JOB_FIND, JOB_REVERSE };
+enum { JOB_MAP=1, JOB_FIND, JOB_REVERSE, JOB_ROUTE };
 struct job {
     struct view view;
     unsigned long serial;
@@ -228,7 +230,7 @@ static int decode(const unsigned char *p,size_t size,int paint)
         if(op==1) {
             if(size-at<2) return 0;
             style=p[at++]; n=p[at++];
-            if(style<1 || style>(payload_version>=3?10:8) || n<2 || size-at<(size_t)n*4) return 0;
+            if(style<1 || style>(payload_version>=4?11:payload_version>=3?10:8) || n<2 || size-at<(size_t)n*4) return 0;
             for(i=0;i<n;i++)
                 if(u16(p+at+i*4)>=width || u16(p+at+i*4+2)>=height) return 0;
             class_lines[style]++;
@@ -367,6 +369,27 @@ static int reverse_place(double a,double b,char *address,size_t size)
     return 1;
 }
 
+struct route_reply { long id, metres, seconds, lat, lon, span; };
+static int plan_route(int shortest,double a,double b,double c,double d,struct route_reply *r)
+{
+    int fd;
+    char cmd[160],line[256];
+    fd=connect_server(60);
+    if(fd<0) return 0;
+    snprintf(cmd,sizeof cmd,"ROUTE %s %ld %ld %ld %ld\n",shortest?"shortest":"fastest",
+        (long)round(a*1e6),(long)round(b*1e6),(long)round(c*1e6),(long)round(d*1e6));
+    if(!send_all(fd,cmd,strlen(cmd)) || !read_line(fd,line,sizeof line)) {
+        fail("Route calculation did not reply"); close_server(fd); return 0;
+    }
+    close_server(fd);
+    if(sscanf(line,"ROUTED %ld %ld %ld %ld %ld %ld",&r->id,&r->metres,&r->seconds,&r->lat,&r->lon,&r->span)!=6 ||
+       r->id<=0 || r->metres<0 || r->seconds<0 || r->lat < -85051128L || r->lat>85051128L ||
+       r->lon < -180000000L || r->lon>180000000L || r->span<10 || r->span>10000000) {
+        fail(line); return 0;
+    }
+    return 1;
+}
+
 static int request(const char *profile)
 {
     int fd=-1,version;
@@ -376,10 +399,11 @@ static int request(const char *profile)
     free(payload); payload=NULL; payload_len=0;
     fd=connect_server(10);
     if(fd<0) return 0;
-    snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s\n",lat,lon,span,width,height,profile);
+    if(route_id) snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s %ld\n",lat,lon,span,width,height,profile,route_id);
+    else snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s\n",lat,lon,span,width,height,profile);
     if(!send_all(fd,command,strlen(command))) { fail("Send failed"); goto bad; }
     if(!read_line(fd,head,sizeof head)) { fail("Incomplete reply"); goto bad; }
-    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>3) || amount<1 || amount>MAPMAX) {
+    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>4) || amount<1 || amount>MAPMAX) {
         fail(head); goto bad;
     }
     next=(unsigned char *)malloc((size_t)amount);
@@ -403,25 +427,28 @@ static Pixmap backing,render_target;
 static struct view ui,displayed;
 static struct result ui_results[FINDMAX];
 static int ui_count;
-static char ui_notice[256];
+static char ui_notice[256],route_notice[100];
+static int origin_set;
+static double origin_lat,origin_lon;
 struct completion {
     struct job job;
     Pixmap pixmap;
     int count,ok;
+    struct route_reply route;
     struct result results[FINDMAX];
     char message[256];
 };
 static struct completion done;
 static int has_done;
 static XFontStruct *font;
-static unsigned long palette[11],background,ink,statusbg,white;
+static unsigned long palette[12],background,ink,statusbg,white;
 static Atom wmdelete;
 static int search_mode,selected,marker_on;
 static double marker_lat,marker_lon;
 static unsigned long marker_color;
 static char query[QUERYMAX+1],search_message[256];
-static const char *colors[]={"#fbf8ed","#83a965","#6aadd5","#9a967f","#7a7470","#bcb4a4","#cba24e","#d58a45","#bc6446","#c8c1b4","#d6cfc2"};
-static int widths[]={0,1,2,1,1,2,3,4,5,1,1};
+static const char *colors[]={"#fbf8ed","#83a965","#6aadd5","#9a967f","#7a7470","#bcb4a4","#cba24e","#d58a45","#bc6446","#c8c1b4","#d6cfc2","#7137c9"};
+static int widths[]={0,1,2,1,1,2,3,4,5,1,1,5};
 
 static unsigned long color(const char *name,unsigned long fallback)
 {
@@ -565,7 +592,7 @@ static void expose(void)
 {
     int w,h,cells,n;
     char first[256];
-    const char *notice=ui_notice[0]?ui_notice:"/: search   Right click: address   M: clear marker";
+    const char *notice=ui_notice[0]?ui_notice:route_notice[0]?route_notice:"/: search  O: origin  D/S: route  C: clear route  Right click: address";
     if(backing) {
         w=displayed.width<ui.width?displayed.width:ui.width;
         h=displayed.height+FOOTER<ui.height+FOOTER?displayed.height+FOOTER:ui.height+FOOTER;
@@ -639,13 +666,13 @@ static Pixmap render_frame(void)
 static void set_render_view(const struct view *v)
 {
     lat=v->lat; lon=v->lon; span=v->span; width=v->width; height=v->height;
-    profile=v->profile; visible=v->visible; labels_on=v->labels_on;
+    profile=v->profile; visible=v->visible; labels_on=v->labels_on; route_id=v->route_id;
     marker_on=v->marker_on; marker_lat=v->marker_lat; marker_lon=v->marker_lon;
 }
 static int same_map(const struct view *a,const struct view *b)
 {
     return a->lat==b->lat && a->lon==b->lon && a->span==b->span &&
-      a->width==b->width && a->height==b->height && !strcmp(a->profile,b->profile);
+      a->route_id==b->route_id && a->width==b->width && a->height==b->height && !strcmp(a->profile,b->profile);
 }
 static void *worker(void *unused)
 {
@@ -674,6 +701,9 @@ static void *worker(void *unused)
             c.ok=find_places(j.query);
             c.count=result_count;
             memcpy(c.results,results,sizeof results);
+            if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
+        } else if(j.kind==JOB_ROUTE) {
+            c.ok=plan_route(j.force,j.at_lat,j.at_lon,j.view.lat,j.view.lon,&c.route);
             if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
         } else {
             c.ok=reverse_place(j.at_lat,j.at_lon,c.message,sizeof c.message);
@@ -712,7 +742,7 @@ static void submit(int kind,int force,double a,double b)
     pending=1;
     pthread_cond_signal(&work_cond);
     pthread_mutex_unlock(&work_lock);
-    snprintf(ui_notice,sizeof ui_notice,"%s",kind==JOB_MAP?"Rendering map...":kind==JOB_REVERSE?"Looking up address...":"Searching...");
+    snprintf(ui_notice,sizeof ui_notice,"%s",kind==JOB_MAP?"Rendering map...":kind==JOB_REVERSE?"Looking up address...":kind==JOB_ROUTE?"Calculating route...":"Searching...");
     expose();
 }
 static void consume(void)
@@ -738,6 +768,18 @@ static void consume(void)
         ui_count=c.count; memcpy(ui_results,c.results,sizeof ui_results);
         if(c.ok && c.count>0) { selected=0; search_mode=2; }
         else { search_mode=1; snprintf(search_message,sizeof search_message,"%s",c.ok?"No matches; edit query or Esc":c.message); }
+    } else if(c.job.kind==JOB_ROUTE) {
+        if(c.ok) {
+            ui.route_id=c.route.id; ui.lat=c.route.lat/1e6; ui.lon=c.route.lon/1e6; ui.span=c.route.span;
+            if(ui.width>ui.height*1.6) ui.span*=ui.width/(ui.height*1.6);
+            if(ui.span>10000000) ui.span=10000000;
+            snprintf(route_notice,sizeof route_notice,"%s route: %.2f km, %.1f min | C: clear",
+                     c.job.force?"Shortest":"Fastest",c.route.metres/1000.0,c.route.seconds/60.0);
+            printf("%s\n",route_notice); fflush(stdout);
+            submit(JOB_MAP,0,0,0);
+            return;
+        }
+        snprintf(ui_notice,sizeof ui_notice,"%s",c.message);
     } else {
         snprintf(ui_notice,sizeof ui_notice,"%s%.240s",c.ok?"Nearest: ":"",c.message);
         printf("%s\n",ui_notice); fflush(stdout);
@@ -828,7 +870,7 @@ static int gui(void)
     int xfd,fdmax;
     struct timeval poll_wait;
     ui.lat=lat; ui.lon=lon; ui.span=span; ui.width=width; ui.height=height;
-    ui.profile=profile; ui.visible=visible; ui.labels_on=labels_on;
+    ui.profile=profile; ui.visible=visible; ui.labels_on=labels_on; ui.route_id=route_id;
     if(!XInitThreads()) { fprintf(stderr,"Xlib thread support unavailable\n"); return 1; }
     dpy=XOpenDisplay(NULL);
     if(!dpy) { fprintf(stderr,"Cannot open X display\n"); return 1; }
@@ -837,10 +879,10 @@ static int gui(void)
     background=color(colors[0],white);
     statusbg=color("#343c42",ink);
     marker_color=color("#c02020",ink);
-    for(i=1;i<=10;i++) palette[i]=color(colors[i],ink);
+    for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.5");
+    XStoreName(dpy,win,"RetroMap 0.10");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -910,6 +952,16 @@ static int gui(void)
                 changed=1;
             }
             else if(key==XK_slash) { cancel_work(); search_mode=1; search_message[0]=0; ui_notice[0]=0; expose(); }
+            else if(key==XK_o) {
+                cancel_work(); origin_set=1; origin_lat=ui.lat; origin_lon=ui.lon;
+                snprintf(ui_notice,sizeof ui_notice,"Origin %.5f %.5f. Locate destination, then D fastest / S shortest",origin_lat,origin_lon);
+                expose();
+            }
+            else if(key==XK_d || key==XK_s) {
+                if(origin_set) submit(JOB_ROUTE,key==XK_s,origin_lat,origin_lon);
+                else { snprintf(ui_notice,sizeof ui_notice,"Set origin at map centre with O first"); expose(); }
+            }
+            else if(key==XK_c) { ui.route_id=0; route_notice[0]=0; redraw(); }
             else if(key==XK_m) { ui.marker_on=0; redraw(); }
             else if(key==XK_i) lookup_pointer(ev.xkey.x,ev.xkey.y);
             else if(key==XK_r) submit(JOB_MAP,1,0,0);
@@ -956,13 +1008,15 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID]\n",name);
 }
 int main(int argc,char **argv)
 {
     int i,dump=0;
     const char *find_query=NULL;
-    int reverse_query=0;
+    int reverse_query=0,route_query=0,shortest=0;
+    double ends[4]={0,0,0,0};
+    struct route_reply rr;
     double revlat=0,revlon=0;
     char address[256];
     signal(SIGPIPE,SIG_IGN);
@@ -978,6 +1032,13 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"--dump")) dump=1;
         else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
         else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }
+        else if(!strcmp(argv[i],"--route-id") && i+1<argc) route_id=atol(argv[++i]);
+        else if(!strcmp(argv[i],"--route") && i+5<argc) {
+            const char *mode=argv[++i]; int j;
+            if(strcmp(mode,"fastest") && strcmp(mode,"shortest")) { usage(argv[0]); return 1; }
+            shortest=!strcmp(mode,"shortest"); route_query=1;
+            for(j=0;j<4;j++) ends[j]=atof(argv[++i]);
+        }
         else if(!strcmp(argv[i],"--flat")) profile=!strcmp(profile,"X11R")?"X11":"X11FL";
         else if(!strcmp(argv[i],"--legacy")) profile=!strcmp(profile,"X11FL")?"X11":"X11R";
         else if(!strcmp(argv[i],"--hide") && i+1<argc) {
@@ -990,6 +1051,12 @@ int main(int argc,char **argv)
     if(!(lat>=-MAXLAT && lat<=MAXLAT && lon>=-180 && lon<=180 && span>=10 && span<=10000000)
         || port<1 || port>65535 || width<16 || width>4096 || height<16 || height>4096) {
         usage(argv[0]); return 1;
+    }
+    if(route_query) {
+        if(!(fabs(ends[0])<=MAXLAT && fabs(ends[2])<=MAXLAT && fabs(ends[1])<=180 && fabs(ends[3])<=180)) { usage(argv[0]); return 1; }
+        if(!plan_route(shortest,ends[0],ends[1],ends[2],ends[3],&rr)) { fprintf(stderr,"%s\n",error_text); return 1; }
+        printf("ROUTED %ld %ld %ld %ld %ld %ld\n",rr.id,rr.metres,rr.seconds,rr.lat,rr.lon,rr.span);
+        return 0;
     }
     if(reverse_query) {
         if(!reverse_place(revlat,revlon,address,sizeof address)) { fprintf(stderr,"%s\n",error_text); return 1; }
@@ -1008,7 +1075,7 @@ int main(int argc,char **argv)
             profile,(unsigned long)payload_len,lines,vertices,labels,rotated);
         printf("Visible: %lu/%lu polylines, %lu/%lu vertices, %lu/%lu labels\n",
             shown_lines,lines,shown_vertices,vertices,shown_labels,labels);
-        for(i=1;i<=10;i++) if(class_lines[i])
+        for(i=1;i<=11;i++) if(class_lines[i])
             printf("  %d %-9s %s %lu lines, %lu vertices\n",i%10,class_names[i],SHOWN(i)?"on ":"off",class_lines[i],class_vertices[i]);
         free(payload);
         return 0;

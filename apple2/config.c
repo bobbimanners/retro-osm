@@ -5,17 +5,26 @@ const char *config_error;
 extern uint8_t config_read(void);
 extern uint8_t config_stage;
 static HIGH int digit(char c) { return c>='0' && c<='9'; }
+__attribute__((noinline)) int parse_number(const char **p,int32_t *out)
+{
+    const char *s=*p;
+    uint32_t n=0,limit=2147483647UL;
+    uint8_t neg=0,d;
+    while(*s==' ') ++s;
+    if(*s=='-') { neg=1; s++; }
+    if(*s<'0'||*s>'9') return 0;
+    while(*s>='0'&&*s<='9') {
+        d=(uint8_t)(*s++-'0');
+        if(n>limit/10 || (n==limit/10 && d>limit%10)) return 0;
+        n=n*10+d;
+    }
+    if(*s && *s!=' ') return 0;
+    *out=neg?-(int32_t)n:(int32_t)n;
+    *p=s; return 1;
+}
 static HIGH int num(const char *p,int32_t *v)
 {
-    int32_t n=0; uint8_t neg=0;
-    if(*p=='-') { neg=1; ++p; }
-    if(!digit(*p)) return 0;
-    while(digit(*p)) {
-        if(n>214748364L || (n==214748364L && *p>'7')) return 0;
-        n=n*10+*p++-'0';
-    }
-    if(*p) return 0;
-    *v=neg?-n:n; return 1;
+    return parse_number(&p,v) && !*p;
 }
 HIGH int ip_parse(const char *p,uint8_t *out)
 {

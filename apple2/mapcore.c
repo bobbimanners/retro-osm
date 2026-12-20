@@ -1,12 +1,12 @@
 #include "mapcore.h"
 #include <string.h>
 /* Must be placed at $4000 by the ProDOS linker (checked before use).
- * First 8 KiB = actual main DHGR page 2, then upper 4K of aux shadow.
- * Lower 4K of auxiliary shadow lives at $1000-$1FFF.
+ * First 8 KiB = actual main DHGR page 2, then upper 2.5 KiB of aux shadow.
+ * Lower 5.5 KiB of auxiliary shadow lives at $0800-$1DFF.
  * No read-bank switching while executing C code. */
-uint8_t screens[PAGE_BYTES+SHADOW_HALF] __attribute__((section(".dhgr"),aligned(8192),used));
-uint8_t shadow_low[SHADOW_HALF] __attribute__((section(".shadowlow"),used));
-static uint16_t rows[SCREEN_H];
+uint8_t screens[PAGE_BYTES+SHADOW_HIGH_BYTES] __attribute__((section(".dhgr"),aligned(8192),used));
+uint8_t shadow_low[SHADOW_LOW_BYTES] __attribute__((section(".shadowlow"),used));
+static uint16_t rows[SCREEN_H] LOWSCRATCH;
 static uint8_t xbyte[SCREEN_W];
 static const uint8_t xmask[7]={1,2,4,8,16,32,64};
 uint16_t map_lines,map_vertices,map_labels;
@@ -31,8 +31,8 @@ void gfx_pixel(uint16_t x,uint8_t y,uint8_t on)
     b=xbyte[x]; m=xmask[(uint8_t)((uint8_t)x-(uint8_t)(7u*b))];
     offset=rows[y]+(b>>1);
     if(b&1) p=screens+offset;
-    else if(offset<SHADOW_HALF) p=shadow_low+offset;
-    else p=screens+SHADOW_HALF+offset;
+    else if(offset<SHADOW_LOW_BYTES) p=shadow_low+offset;
+    else p=screens+SHADOW_HIGH_BYTES+offset;
     if(on) *p|=m; else *p&=(uint8_t)~m;
 }
 static void line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
@@ -49,6 +49,15 @@ static void line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
         else if(style==4) on=(phase&7)<5;
         if(on) {
             gfx_pixel((uint16_t)x,(uint8_t)y,1);
+#ifdef A2_ROUTING
+            if(style==11) {
+                if(x>0) gfx_pixel((uint16_t)(x-1),(uint8_t)y,1);
+                if(x>1) gfx_pixel((uint16_t)(x-2),(uint8_t)y,1);
+                gfx_pixel((uint16_t)(x+1),(uint8_t)y,1);
+                gfx_pixel((uint16_t)(x+2),(uint8_t)y,1);
+                if(y+1<MAP_H) gfx_pixel((uint16_t)x,(uint8_t)(y+1),1);
+            }
+#endif
             if(style==7 || style==8) gfx_pixel((uint16_t)(x+1),(uint8_t)y,1);
             if(style==8 && y+1<MAP_H) gfx_pixel((uint16_t)x,(uint8_t)(y+1),1);
         }
@@ -136,8 +145,14 @@ __attribute__((section(".hightext"),noinline)) int map_render(uint16_t length,ui
         if(op==0) return remaining==0;
         if(op==1) {
             style=get(); n=get();
+#ifdef A2_ROUTING
+            if(style<1 || (style>8 && style!=11) || n<2 || !point(&x,&y)) return 0;
+            draw=style==11 || !!(visible&(1u<<style));
+#else
             if(style<1 || style>8 || n<2 || !point(&x,&y)) return 0;
-            draw=!!(visible&(1u<<style)); map_lines++; map_vertices+=(uint16_t)n;
+            draw=!!(visible&(1u<<style));
+#endif
+            map_lines++; map_vertices+=(uint16_t)n;
             while(--n) {
                 if(!point(&x1,&y1)) return 0;
                 if(draw) line(x,y,x1,y1,(uint8_t)style);

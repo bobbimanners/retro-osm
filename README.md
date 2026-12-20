@@ -1,4 +1,4 @@
-# RetroMap 0.9 (Apple II place search; X11 client unchanged from 0.5)
+# RetroMap 0.10 (experimental offline A* routing)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -6,29 +6,12 @@ The ANSI C client is plain Xlib over POSIX TCP sockets. No GTK, SDL, OpenGL,
 HTTP or JSON. All projection, clipping, feature selection and label placement
 are server-side.
 
-Components:
-- Python map server with OSM data
-- X11 map viewer app `retromap`, runs on modern or ancient Linux
-- Apple //e map view for ProDOS, using DHGR monochrome mode
-
-<p align="center">
-  <img src="Images/screenshot1.png" alt="X11 Screenshot 1" width="30%">
-  <img src="Images/screenshot2.png" alt="X11 Screenshot 2" width="30%">
-  <img src="Images/screenshot3.png" alt="X11 Screenshot 3" width="30%">
-</p>
-<p align="center">
-  <img src="Images/apple2_screenshot1.jpeg" alt="Apple //e Screenshot 1" width="45%">
-  <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
-</p>
-
 ## Quick start (synthetic map)
 
-Version 0.9 adds place/address search to the [ProDOS Apple II client](apple2/README.md),
-on top of 0.8 runtime config, DHCP/DNS, improved major-road continuity,
-rotated bitmap labels and the hardware-tested W5100 I/O/memory fixes.
-Install a2font.py alongside mapserver.py.
-Your existing v0.5 X11 client works unchanged; restart with the new mapserver.py.
-The listening message includes version 0.9.
+Version 0.10 adds optional local car routing using the same OSM extract.
+Existing clients work without requesting a route. Install routing.py and
+a2font.py alongside mapserver.py. Existing config, search and map commands
+are unchanged.
 
 Server needs Python 3.8+ with the standard SQLite R-tree module (normally included).
 Client needs GCC, make, Xlib development headers with thread support, and POSIX pthreads.
@@ -49,6 +32,83 @@ data. No download is required. Keep the server running in its terminal.
 Arrow keys or H/J/K/L pan; +/- zoom by a factor of two; mouse wheel zooms;
 left click recenters; left drag pans on release; T toggles rotated versus
 horizontal street labels; R reloads; Q/Escape quits.
+
+## Experimental car route planning
+
+Start the server with the additional flag:
+
+    python3 mapserver.py gta.osm.pbf --routing --bind 0.0.0.0
+
+Or test with the synthetic grid:
+
+    python3 mapserver.py --demo --routing
+
+The route graph is built during import, before the listening message. This
+adds startup time and RAM consumption proportional to the road network;
+start with the GTA rather than all Ontario. No OSRM, external route API,
+or additional Python package is used. Nominatim remains optional for finding
+addresses. If you omit --routing, the map and search work as before.
+
+In the X11 client:
+
+1. Find or pan to your starting point (map centre), then press O.
+2. Find or pan to the destination, then press D (fastest) or S (shortest).
+3. The client fits the route, shows estimated distance and duration, and
+   draws it in purple. Pan/zoom/filter normally. C clears the route.
+
+Route calculations use the existing cancellable worker. A new map/search
+request supersedes a calculation in progress. O records the current centre;
+search can take you to either endpoint without losing the recorded origin.
+For an Apple II route-enabled build see apple2/README.md.
+
+Headless test (demo coordinates):
+
+    make mapdump
+    ./mapdump --route fastest 43.75 -79.58 43.76 -79.565
+
+The result is ROUTED id metres seconds latitude_e6 longitude_e6 span_metres.
+Use the returned centre/width (convert coordinates from microdegrees) and
+ID with --route-id ID to inspect the map data. The server holds the last 16
+routes in memory; IDs are lost on restart and expire as newer routes arrive.
+
+### Routing protocol
+
+    ROUTE fastest|shortest lat1_e6 lon1_e6 lat2_e6 lon2_e6
+    ROUTED id distance_m duration_s centre_lat_e6 centre_lon_e6 span_m
+
+All coordinates and result fields are signed decimal integers (route ID,
+distance, duration and span are nonnegative). ERR replies use the normal
+single-line format. MAP and A2MAP2 accept an optional final route ID;
+when omitted or zero the legacy payload is unchanged. A route-bearing
+MAP response is version 4 and a normal A2MAP2 response is A2OK as usual.
+The highlighted path is an ordinary POLYLINE, wire style 11, drawn
+independently of the base-map feature toggles and budgeted before other
+features. Route IDs are not authentication tokens; use a trusted LAN.
+
+### Algorithm and limitations
+
+A* uses directed edges between successive original OSM road node IDs.
+Distinct nodes at grade-separated crossings remain distinct even if their
+coordinates coincide. Each edge has a ground distance and estimated time
+using a posted numeric maxspeed (including mph where specified) or road
+class default, with direction-specific values where available. The
+straight-line chord distance to a legal goal endpoint, divided by the
+maximum allowed modeled speed for fastest mode, is a lower bound.
+Endpoints snap to the closest candidate segment within 1 km, including
+partial-edge travel respecting its direction. Motorways, roundabouts,
+oneway=-1 and basic motor vehicle access tags are handled. Private and
+destination-only roads, parking aisles and driveways are excluded.
+
+This is an experimental regional route planner, not navigation-quality.
+It does not evaluate OSM restriction relations (turns), barriers, timed
+access, conditional speed limits, traffic, signals, toll preferences,
+ferries, road closures, or vehicle-specific restrictions. ETA is free-flow
+only. Snapping to the single nearest segment can choose the wrong carriageway
+or a disconnected road. Near the extract boundary routes may be missing
+or suboptimal. The Python graph retains every road vertex and an R-tree
+of segments in memory; performance on the GTA/Ontario data is unmeasured.
+The next optimization is to collapse degree-two road nodes into weighted
+edges while retaining their geometry.
 
 ### Client-side feature filtering
 
@@ -380,6 +440,8 @@ tested on your machine; the XML importer and network path were exercised.
 - Local/regional Web Mercator maps; no antimeridian wrapping or polar maps.
 - Optional forward and reverse online geocoding; no routing yet. Nothing is
   fetched from public tile servers.
+- There is no Apple II client yet; HGR is a real server output profile
+  intended to keep future implementation simple.
 
 OSM data are (c) OpenStreetMap contributors, available under ODbL.
 See https://www.openstreetmap.org/copyright. The example synthetic data

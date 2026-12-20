@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""RetroMap v0.9: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.10: compile OSM ways into a compact screen-space display list."""
 import argparse
+from collections import OrderedDict
+from routing import RoadGraph
 import a2font
 import hashlib
 import json
@@ -37,6 +39,7 @@ PRIORITY = {k:i for i,k in enumerate((PARK,WATER_DRAIN,WATER,WATER_RIVER,WATER_A
 WATER_LIMITS = {WATER_DRAIN:3, WATER:10, WATER_RIVER:60}
 FILTER_PROFILES = ("X11F", "X11FL")
 NAMES = ("park", "water", "path", "rail", "local", "secondary", "main", "motorway", "service", "parking")
+ROUTE_STYLE = 11 # wire only, not an OSM feature class
 MAX_PAYLOAD = 4 * 1024 * 1024
 
 
@@ -83,7 +86,10 @@ def style(tags):
 
 
 class Map:
-    def __init__(self):
+    def __init__(self, routing=False):
+        self.graph = RoadGraph() if routing else None
+        self.routes = OrderedDict()
+        self.next_route = 1
         self.db = sqlite3.connect(":memory:")
         self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
         self.features = []
@@ -127,15 +133,18 @@ def load_xml(stream, data):
             objects += 1
             if objects % 8192 == 0 and time.monotonic()-last >= 2:
                 last=time.monotonic()
-                print(f"  {len(nodes):,} nodes, {ways:,} ways, {len(data.features):,} features ({last-started:.0f}s)", flush=True)
+                print(f"  {len(nodes):,} nodes, {ways:,} ways, {len(data.features):,} features"+(f", {len(data.graph.segments):,} road segments" if data.graph else "")+f" ({last-started:.0f}s)", flush=True)
             if elem.tag == "node":
                 nodes[int(elem.attrib["id"])] = project(float(elem.attrib["lat"]), float(elem.attrib["lon"]))
             elif elem.tag == "way":
                 ways += 1
                 tags = {t.attrib["k"]: t.attrib["v"] for t in elem.findall("tag")}
                 kind = style(tags)
-                if kind is not None:
+                if kind is not None or data.graph:
                     refs = [int(n.attrib["ref"]) for n in elem.findall("nd")]
+                if data.graph:
+                    data.graph.add_way(refs,nodes,tags)
+                if kind is not None:
                     # Break at absent nodes rather than joining unrelated segments.
                     points = []
                     for ref in refs:
@@ -150,13 +159,16 @@ def load_xml(stream, data):
             root.clear()
         depth -= 1
     data.db.commit()
+    if data.graph:
+        data.graph.finish()
+        print(f"Routing graph: {len(data.graph.points):,} vertices, {len(data.graph.segments):,} segments",flush=True)
     print("Loaded {:,} nodes, {:,} features; {:,} missing references".format(len(nodes),len(data.features),missing), flush=True)
     if missing:
         print("Warning: incomplete or non-node-first OSM input; some ways omitted.", file=sys.stderr)
 
 
-def load(path):
-    data = Map()
+def load(path,routing=False):
+    data = Map(routing)
     if path.endswith(".pbf"):
         # Stream XML from the osmium CLI rather than depending on a Python GIS stack.
         proc = subprocess.Popen(["osmium", "cat", path, "-f", "osm"], stdout=subprocess.PIPE)
@@ -173,8 +185,8 @@ def load(path):
     return data
 
 
-def demo():
-    data = Map()
+def demo(routing=False):
+    data = Map(routing)
     cx, cy = project(43.75, -79.58)
     def add(k, name, p):
         data.add(k,name,[(cx+x,cy+y) for x,y in p])
@@ -190,6 +202,12 @@ def demo():
         add(PARKING, "", [(x,850),(x,1400)])
     add(PATH, "Demo Footpath", [(-900,-800),(-400,-100),(-100,250)])
     add(RAIL, "Demo Railway", [(-7000,-5000),(-2400,-1000),(0,650),(2700,2400),(7000,6500)])
+    if data.graph:
+        nodes={(i+4)*9+j+4:(cx+i*650,cy+j*550) for i in range(-4,5) for j in range(-4,5)}
+        for i in range(9):
+            data.graph.add_way([i*9+j for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential"})
+            data.graph.add_way([j*9+i for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential"})
+        data.graph.finish()
     data.db.commit()
     return data
 
@@ -311,7 +329,7 @@ def merge_major_roads(groups):
     return result
 
 
-def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
+def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
     scale = span / math.cos(math.radians(lat)) / w
@@ -366,6 +384,17 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
                 groups.append((kind,name,part,length))
     # Prefer major features when the display list budget is exceeded.
     budget = 32768 if rot_a2 else (8192 if retro else MAX_PAYLOAD)
+    route_payload=bytearray()
+    if route:
+        for pts in paths([((x-x0)/scale,(y1-y)/yscale) for x,y in route.points],w,h):
+            pts=simplify_screen(pts,0.8)
+            for i in range(0,len(pts)-1,254):
+                part=pts[i:i+255]
+                route_payload.extend((POLYLINE,ROUTE_STYLE,len(part)))
+                for x,y in part: route_payload.extend(struct.pack("<HH",x,y))
+        if len(route_payload)+1>budget:
+            raise ValueError("route too dense; change zoom")
+        budget-=len(route_payload)
     selected=[]
     used=1
     if rot_a2:
@@ -468,6 +497,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None):
             out.extend(raw)
             boxes.append(box)
             names.add(name)
+    out.extend(route_payload)
     out.append(END)
     return bytes(out)
 
@@ -486,7 +516,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.9 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.10 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -569,7 +599,7 @@ class Geocoder:
         return self.fetch(["reverse",self.reverse_url,a,b],self.reverse_url,params,convert)
 
 
-def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None, rotated=False):
+def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None, rotated=False, route=None):
     """Server-side viewport arithmetic for clients without floating point.
     dx/dy count quarter screen widths/heights; positive dy is north.
     """
@@ -588,7 +618,7 @@ def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None, rotated=Fa
     lat_e6=max(-85051128,min(85051128,round(lat*1e6)))
     lon_e6=round(lon*1e6)
     span=max(10,min(10000000,span//2 if zoom==1 else (span*2 if zoom==-1 else span)))
-    payload=compile_map(data,lat_e6/1e6,lon_e6/1e6,span,560,184,"DHGRR" if rotated else "DHGR",cancelled)
+    payload=compile_map(data,lat_e6/1e6,lon_e6/1e6,span,560,184,"DHGRR" if rotated else "DHGR",cancelled,route)
     return lat_e6,lon_e6,span,payload
 
 
@@ -601,16 +631,47 @@ class Handler(socketserver.StreamRequestHandler):
         except OSError:
             return True
 
+    def get_route(self, route_id):
+        route_id=int(route_id)
+        if not route_id: return None
+        if route_id not in self.server.map.routes:
+            raise ValueError("route expired; calculate again")
+        return self.server.map.routes[route_id]
+
+    def plan_route(self,args):
+        data=self.server.map
+        if not data.graph: raise ValueError("routing disabled; start server with --routing")
+        if len(args)!=6: raise ValueError("ROUTE fastest|shortest lat1_e6 lon1_e6 lat2_e6 lon2_e6")
+        mode=args[1]
+        a,b,c,d=map(int,args[2:])
+        if not (-85051128<=a<=85051128 and -85051128<=c<=85051128 and -180000000<=b<=180000000 and -180000000<=d<=180000000):
+            raise ValueError("invalid route coordinates")
+        print(f"Calculating {mode} route from {a/1e6:.6f},{b/1e6:.6f} to {c/1e6:.6f},{d/1e6:.6f}...",flush=True)
+        started=time.monotonic()
+        route=data.graph.route(project(a/1e6,b/1e6),project(c/1e6,d/1e6),mode,self.disconnected)
+        xs,ys=zip(*route.points)
+        x=(min(xs)+max(xs))/2; y=(min(ys)+max(ys))/2
+        lat=math.degrees(math.atan(math.sinh(y/R))); lon=math.degrees(x/R)
+        span=max(750,min(10000000,math.ceil(1.25*max(max(xs)-min(xs),1.6*(max(ys)-min(ys)))*math.cos(math.radians(lat)))))
+        rid=data.next_route; data.next_route+=1
+        data.routes[rid]=route
+        if len(data.routes)>16: data.routes.popitem(last=False)
+        print(f"Route {rid}: {route.distance/1000:.2f} km, {route.seconds/60:.1f} min ({time.monotonic()-started:.2f}s)",flush=True)
+        self.wfile.write(("ROUTED %d %d %d %d %d %d\n"%(rid,round(route.distance),round(route.seconds),round(lat*1e6),round(lon*1e6),span)).encode("ascii"))
+
     def handle(self):
         self.connection.settimeout(15)
         try:
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"ROUTE "):
+                self.plan_route(line.decode("ascii").split())
+                return
             if line.startswith((b"A2MAP ",b"A2MAP2 ")):
                 args=line.decode("ascii").split()
-                if len(args)!=7: raise ValueError("A2MAP lat_e6 lon_e6 span dx dy zoom")
-                a,b,span,payload=a2_view(self.server.map,*map(int,args[1:]),cancelled=self.disconnected,rotated=args[0]=="A2MAP2")
+                if len(args) not in (7,8): raise ValueError("A2MAP lat_e6 lon_e6 span dx dy zoom")
+                a,b,span,payload=a2_view(self.server.map,*map(int,args[1:7]),cancelled=self.disconnected,rotated=args[0]=="A2MAP2",route=self.get_route(args[7]) if len(args)==8 else None)
                 if payload is not None:
                     self.wfile.write(("A2OK %d %d %d %d\n"%(a,b,span,len(payload))).encode("ascii")+payload)
                 return
@@ -641,17 +702,20 @@ class Handler(socketserver.StreamRequestHandler):
                     reply+="%.8f\t%.8f\t%d\t%s\n"%(lat,lon,span,label)
                 self.wfile.write(reply.encode("ascii"))
                 return
-            cmd,lat,lon,span,w,h,profile=line.decode("ascii").split()
+            args=line.decode("ascii").split()
+            if len(args) not in (7,8): raise ValueError("expected MAP lat lon span width height profile [route_id]")
+            cmd,lat,lon,span,w,h,profile=args[:7]
+            route=self.get_route(args[7]) if len(args)==8 else None
             lat,lon,span=float(lat),float(lon),float(span)
             w,h=int(w),int(h)
             if cmd!="MAP" or profile not in ("X11","X11R","HGR","SHR","DHGR")+FILTER_PROFILES:
                 raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR|DHGR")
             if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
                 raise ValueError("invalid viewport")
-            payload=compile_map(self.server.map,lat,lon,span,w,h,profile,self.disconnected)
+            payload=compile_map(self.server.map,lat,lon,span,w,h,profile,self.disconnected,route)
             if payload is None:
                 return
-            self.wfile.write(("OK %d %d\n"%(3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1),len(payload))).encode("ascii")+payload)
+            self.wfile.write(("OK %d %d\n"%(4 if route else (3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1)),len(payload))).encode("ascii")+payload)
             print("%s %.5f %.5f %.0fm %dx%d %s: %d bytes"%(self.client_address[0],lat,lon,span,w,h,profile,len(payload)),flush=True)
         except (ValueError, UnicodeError) as e:
             try:
@@ -670,6 +734,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("file",nargs="?",help="node-first .osm XML or regional .osm.pbf (requires osmium CLI)")
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
+    p.add_argument("--routing",action="store_true",help="Build offline experimental car routing graph")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--nominatim-url",help="Explicitly enable a Nominatim search endpoint (see README policy)")
@@ -680,12 +745,12 @@ def main():
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
-    data=demo() if args.demo else load(args.file)
+    data=demo(args.routing) if args.demo else load(args.file,args.routing)
     with Server((args.bind,args.port),Handler) as server:
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.9 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.10 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -5,14 +5,14 @@
 #define main apple2_program
 #include "retromap.c"
 #undef main
-Config cfg;
-const char *config_error,*net_error,*net_phase;
+uint8_t config_stage;
+uint8_t config_read(void) { return 1; }
+const char *net_error,*net_phase;
 uint8_t net_sr,net_ir;
 static const char *keys,*reply;
 static char sent[128];
 static unsigned closes,opens;
 uint8_t test_key(void) { assert(*keys);return (uint8_t)*keys++; }
-int config_load(void) { return 0; }
 int net_init(void) { return 1; }
 int net_open(void) { opens++;return 1; }
 void net_close(void) { closes++; }
@@ -44,6 +44,15 @@ int main(void)
     keys="BAD\rX";reply="FOUND 1\n90000000 -12 500 Invalid latitude\n";assert(!search());
     keys="BAD\rX";reply="ERR Search disabled on server\n";assert(!search());
     assert(latitude==43500000L && longitude==-79000000L && span==1500);
+    origin_set=1;origin_lat=43500000L;origin_lon=-79000000L;
+    keys="X";reply="ROUTED 17 2300 120 43510000 -79001000 3000\n";
+    assert(route_plan(0));
+    assert(!strcmp(sent,"ROUTE fastest 43500000 -79000000 43500000 -79000000\n"));
+    assert(route_id==17 && latitude==43510000L && longitude==-79001000L && span==3000);
+    keys="X";reply="ERR no connected car route\n";assert(!route_plan(1));assert(route_id==17);
+    keys="X";reply="ROUTED 18 2300 120 90000000 -79001000 3000\n";
+    assert(!route_plan(0));assert(route_id==17 && latitude==43510000L);
+    puts("Apple II route command, reply and error passed");
     puts("Apple II search entry, fragmented response, selection, cancel and errors passed");
     return 0;
 }

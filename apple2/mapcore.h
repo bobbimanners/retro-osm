@@ -5,9 +5,11 @@
 #define SCREEN_H 192
 #define MAP_H 184
 #define PAGE_BYTES 8192
-#define SHADOW_HALF 4096
-extern uint8_t screens[PAGE_BYTES+SHADOW_HALF];
-extern uint8_t shadow_low[SHADOW_HALF];
+#define SHADOW_LOW_BYTES 0x1600
+#define SHADOW_HIGH_BYTES (PAGE_BYTES-SHADOW_LOW_BYTES)
+#define LOWSCRATCH __attribute__((section(".lowscratch"),used))
+extern uint8_t screens[PAGE_BYTES+SHADOW_HIGH_BYTES];
+extern uint8_t shadow_low[SHADOW_LOW_BYTES];
 extern uint16_t map_lines, map_vertices, map_labels;
 void gfx_init(void);
 void gfx_clear(void);
