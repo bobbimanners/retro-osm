@@ -6,30 +6,41 @@
  * No read-bank switching while executing C code. */
 uint8_t screens[PAGE_BYTES+SHADOW_HIGH_BYTES] __attribute__((section(".dhgr"),aligned(8192),used));
 uint8_t shadow_low[SHADOW_LOW_BYTES] __attribute__((section(".shadowlow"),used));
-static uint16_t rows[SCREEN_H] LOWSCRATCH;
-static uint8_t xbyte[SCREEN_W];
+/* The scanline address pattern repeats every 64 rows, with a +40
+ * byte offset per repetition. Shrink this table to 128 bytes so the
+ * entire 256-byte I/O union can live in low scratch. */
+static uint16_t rows[64] LOWSCRATCH;
+/* DHGR x mapping repeats every 56 pixels (8 seven-bit groups).
+ * Pack the local byte number and bit number together in one 56-byte
+ * table. Reduce x by multiples of 56 using four bounded comparisons,
+ * saving 504 bytes over the old 560-entry table. */
+#define X7(n) (n)*8,(n)*8+1,(n)*8+2,(n)*8+3,(n)*8+4,(n)*8+5,(n)*8+6
+static const uint8_t xpacked[56]={X7(0),X7(1),X7(2),X7(3),X7(4),X7(5),X7(6),X7(7)};
+#undef X7
 static const uint8_t xmask[7]={1,2,4,8,16,32,64};
 uint16_t map_lines,map_vertices,map_labels;
 static uint16_t remaining;
 void gfx_init(void)
 {
-    uint16_t x;
-    uint8_t y,b=0,m=1;
-    for(y=0;y<SCREEN_H;y++)
-        rows[y]=((uint16_t)(y&7)<<10)+((uint16_t)((y>>3)&7)<<7)+(uint16_t)(y>>6)*40;
-    for(x=0;x<SCREEN_W;x++) {
-        xbyte[x]=b;
-        if(m==64) { m=1; b++; } else m<<=1;
-    }
+    uint8_t y;
+    for(y=0;y<64;y++)
+        rows[y]=((uint16_t)(y&7)<<10)+((uint16_t)(y>>3)<<7);
 }
 void gfx_clear(void) { memset(screens,0,sizeof screens); memset(shadow_low,0,sizeof shadow_low); }
 void gfx_pixel(uint16_t x,uint8_t y,uint8_t on)
 {
     uint16_t offset;
-    uint8_t b,m,*p;
+    uint8_t b=0,m,t,*p;
     if(x>=SCREEN_W || y>=SCREEN_H) return;
-    b=xbyte[x]; m=xmask[(uint8_t)((uint8_t)x-(uint8_t)(7u*b))];
-    offset=rows[y]+(b>>1);
+    if(x>=448) { x-=448; b=64; }
+    if(x>=224) { x-=224; b+=32; }
+    if(x>=112) { x-=112; b+=16; }
+    if(x>=56) { x-=56; b+=8; }
+    t=xpacked[(uint8_t)x];
+    b+=(uint8_t)(t>>3); m=xmask[t&7];
+    offset=rows[y&63]+(b>>1);
+    if(y>=128) offset+=80;
+    else if(y>=64) offset+=40;
     if(b&1) p=screens+offset;
     else if(offset<SHADOW_LOW_BYTES) p=shadow_low+offset;
     else p=screens+SHADOW_HIGH_BYTES+offset;

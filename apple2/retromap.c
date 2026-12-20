@@ -18,15 +18,24 @@ extern void copy_aux(void);
 static int32_t latitude,longitude,span;
 #ifdef A2_ROUTING
 static int32_t origin_lat,origin_lon,route_id;
+#ifdef A2_DIRECTIONS
+static int32_t turn_index,turn_count;
+#endif
 static uint8_t origin_set;
 #endif
 static uint16_t visible=0x01fe;
 static uint8_t labels=1;
-static uint8_t rx[256];
-static char header[128] LOWSCRATCH;
-/* A sent command is never needed while formatting status text. */
-static char command[100];
+/* Requests are sent in full before receiving any reply. No command or
+ * status text is needed while reading from the network; after net_close
+ * we can reuse the receive storage for status or the next command. */
+static union {
+    uint8_t rx[256];
+    char command[100];
+} io_buffer LOWSCRATCH;
+#define rx io_buffer.rx
+#define command io_buffer.command
 #define status command
+static char header[128] LOWSCRATCH;
 static uint16_t rxpos,rxlen;
 static const char *map_error;
 static void text_mode(void)
@@ -125,11 +134,16 @@ static HIGH void net_diag(void)
     }
     *p=0;textline(13,status);
 }
-static HIGH int parse_view(const char **p,int32_t *r)
+static HIGH int parse_location(const char **p,int32_t *r)
 {
-    return parse_number(p,r) && parse_number(p,r+1) && parse_number(p,r+2)
+    return parse_number(p,r) && parse_number(p,r+1)
         && r[0]>=-85051128L && r[0]<=85051128L
-        && r[1]>=-180000000L && r[1]<=180000000L
+        && r[1]>=-180000000L && r[1]<=180000000L;
+}
+/* Relocate from upper code into the room freed in low BSS. */
+static __attribute__((noinline)) int parse_view(const char **p,int32_t *r)
+{
+    return parse_location(p,r) && parse_number(p,r+2)
         && r[2]>=10 && r[2]<=10000000L;
 }
 int stream_get(void)
@@ -185,7 +199,7 @@ static __attribute__((section(".hightext"),noinline)) int fetch(int8_t dx,int8_t
     q=append(status,"(C) OPENSTREETMAP CONTRIBUTORS "); q=number(q,span);
     q=append(q,"M F?");
     gfx_text(0,191,status);
-    textline(5,"COPYING AUX GRAPHICS...");
+    textline(5,"COPYING AUX...");
     copy_aux();
     graphics_mode();
     return 1;
@@ -238,7 +252,7 @@ static HIGH int search(void)
         if(strlen(label)>40)textline(row+1,label+40);
     }
     net_close();
-    textline(18,count?"1-5 SELECT   ESC CANCEL":"PRESS ANY KEY TO RETURN");
+    textline(18,count?"1-5 SELECT   ESC CANCEL":"ANY KEY: RETURN");
     if(!count) { (void)key();return 0; }
     for(;;) {
         c=key();
@@ -253,11 +267,18 @@ bad:
     net_close();
     textline(18,err?err:"SEARCH FAILED");
     if(err && strlen(err)>40)textline(19,err+40);
-    textline(21,"PRESS ANY KEY TO RETURN");
+    textline(21,"ANY KEY: RETURN");
     (void)key();
     return 0;
 }
 #ifdef A2_ROUTING
+/* Route and turn requests both start with a single ASCII reply line. */
+static HIGH int route_header(char *end)
+{
+    if(!net_open() || !net_send((const uint8_t *)command,(uint16_t)(end-command))) return 0;
+    rxpos=rxlen=0;
+    return read_header();
+}
 static HIGH int route_plan(uint8_t shortest)
 {
     int32_t r[6];
@@ -273,37 +294,74 @@ static HIGH int route_plan(uint8_t shortest)
     q=append(command,shortest?"ROUTE shortest ":"ROUTE fastest ");
     q=number(q,origin_lat); *q++=' '; q=number(q,origin_lon); *q++=' ';
     q=number(q,latitude); *q++=' '; q=number(q,longitude); q=append(q,"\n");
-    if(!net_open() || !net_send((const uint8_t *)command,(uint16_t)(q-command))) { err=net_error; goto bad; }
-    rxpos=rxlen=0;
-    if(!read_header()) { err=net_error; goto bad; }
+    if(!route_header(q)) { err=net_error; goto bad; }
     if(strncmp(header,"ROUTED ",7)) { err=header; goto bad; }
     p=header+7;
     for(i=0;i<3;i++) if(!parse_number(&p,&r[i])) goto bad;
     if(r[0]<=0 || r[1]<0 || r[2]<0 || !parse_view(&p,r+3) || *p) goto bad;
     net_close();
     route_id=r[0]; latitude=r[3]; longitude=r[4]; span=r[5];
+#ifdef A2_DIRECTIONS
+    turn_count=0;
+#endif
     q=append(status,"DISTANCE M: "); number(q,r[1]); textline(2,status);
     q=append(status,"TIME SEC: "); number(q,r[2]); textline(3,status);
-    textline(5,"PRESS ANY KEY FOR MAP"); (void)key();
+    textline(5,"ANY KEY: MAP"); (void)key();
     return 1;
 bad:
     net_close(); textline(2,err?err:"ROUTE FAILED");
 wait:
-    textline(5,"PRESS ANY KEY TO RETURN"); (void)key(); return 0;
+    textline(5,"ANY KEY: RETURN"); (void)key(); return 0;
+}
+#ifdef A2_DIRECTIONS
+/* Fetch one instruction at a time; reuse the command and header buffers.
+ * Return commits the selected manoeuvre and redraws the map. ESC keeps
+ * the previous viewport and selected instruction. */
+static HIGH int turn_step(int32_t wanted)
+{
+    int32_t r[6];
+    uint8_t i;
+    const char *p,*err="INVALID TURN REPLY";
+    char *q;
+    text_mode(); textclear(); textline(0,"LOADING TURN... ESC CANCELS");
+    q=append(command,"TURN "); q=number(q,route_id); *q++=' ';
+    q=number(q,wanted); q=append(q,"\n");
+    if(!route_header(q)) { err=net_error; goto bad; }
+    if(strncmp(header,"TURN ",5)) { err=header; goto bad; }
+    p=header+5;
+    if(!parse_number(&p,r) || !parse_number(&p,r+1) ||
+       !parse_location(&p,r+2) || !parse_number(&p,r+4) || !parse_number(&p,r+5) ||
+       *p || r[0]!=wanted || r[0]<0 || r[0]>=r[1] ||
+       r[4]<0 || r[5]<0 || !read_header() || !header[0] || strlen(header)>80) goto bad;
+    net_close();
+    q=append(status,"TURN "); q=number(q,r[0]+1); *q++='/'; number(q,r[1]); textline(0,status);
+    textline(2,header); if(strlen(header)>40) textline(3,header+40);
+    q=append(status,"DISTANCE TO NEXT M: "); number(q,r[4]); textline(5,status);
+    textline(7,"RETURN MAP  ESC CANCEL");
+    do { i=key(); } while(i!=13 && i!=27);
+    if(i==27) return 0;
+    turn_index=r[0]; turn_count=r[1];
+    latitude=r[2]; longitude=r[3]; span=1500;
+    return 1;
+bad:
+    net_close(); textline(2,err?err:"TURN FAILED");
+    textline(5,"ANY KEY: RETURN"); (void)key(); return 0;
 }
 #endif
-static __attribute__((section(".hightext"),noinline)) void help(void)
+
+#endif
+static __attribute__((noinline)) void help(void)
 {
     char *p=status;
     text_mode(); textclear();
     textline(0,"RETROMAP A2 0.3");
-    textline(2,"H/J/K/L OR ARROWS: PAN");
+    textline(2,"HJKL/ARROWS: PAN");
     textline(3,"+/- ZOOM  F FIND  R REFRESH  Q QUIT");
     textline(4,"1 PARK  2 WATER  3 PATH  4 RAIL");
     textline(5,"5 LOCAL 6 TERTIARY 7 MAIN 8 MOTORWAY");
     textline(6,"B: LABELS    A: ALL");
     textline(7,"ESC DURING FETCH: CANCEL");
-    textline(8,"PRESS ANY KEY TO RETURN TO MAP");
+    textline(8,"ANY KEY: RETURN");
     p=append(p,"LAT E6 "); p=number(p,latitude); textline(10,status);
     p=append(status,"LON E6 "); p=number(p,longitude); textline(11,status);
     p=append(status,"WIDTH M "); p=number(p,span); textline(12,status);
@@ -311,6 +369,9 @@ static __attribute__((section(".hightext"),noinline)) void help(void)
 #ifdef A2_ROUTING
     textline(17,"O ORIGIN  D FASTEST  S SHORTEST");
     textline(18,"C CLEAR ROUTE");
+#ifdef A2_DIRECTIONS
+    textline(19,"G DIRECTIONS  [ ] PREV/NEXT TURN");
+#endif
 #endif
     (void)key();
 }
@@ -323,20 +384,20 @@ int main(void)
      * program code, data or stack. Fail safely if the SDK layout differs. */
     if((uintptr_t)screens!=0x4000u || (uintptr_t)shadow_low!=0x0800u) {
         textline(0,"DHGR / SHADOW LAYOUT ERROR");
-        textline(2,"CHECK RETROMAP.MAP / LINKER LAYOUT");
-        textline(4,"PRESS ANY KEY TO RETURN");
+        textline(2,"CHECK RETROMAP.MAP");
+        textline(4,"ANY KEY: RETURN");
         (void)key(); return 1;
     }
     textline(0,"READING RETROMAP.CFG...");
     if(!config_load()) {
-        textline(2,config_error); textline(4,"PRESS ANY KEY TO RETURN");
+        textline(2,config_error); textline(4,"ANY KEY: RETURN");
         (void)key(); return 1;
     }
     latitude=cfg.lat; longitude=cfg.lon; span=cfg.span;
     gfx_init();
     textline(0,cfg.dhcp?"DHCP / INITIALIZING UTHERNET II...":"INITIALIZING UTHERNET II...");
     if(!net_init()) {
-        textline(2,net_error); textline(4,"PRESS ANY KEY TO RETURN");
+        textline(2,net_error); textline(4,"ANY KEY: RETURN");
         net_diag();
         (void)key(); return 1;
     }
@@ -362,7 +423,7 @@ int main(void)
 #ifdef A2_ROUTING
             if(c=='O') {
                 origin_lat=latitude; origin_lon=longitude; origin_set=1;
-                text_mode(); textclear(); textline(0,"ORIGIN SET. PRESS ANY KEY");
+                text_mode(); textclear(); textline(0,"ORIGIN SET. ANY KEY");
                 (void)key();
                 if(ok)graphics_mode();
                 continue;
@@ -372,7 +433,21 @@ int main(void)
                 if(ok)graphics_mode();
                 continue;
             }
-            if(c=='C') { route_id=0; break; }
+#ifdef A2_DIRECTIONS
+            if(route_id && (c=='G' || (turn_count && (c=='[' || c==']')))) {
+                int32_t wanted=c=='G'?0:turn_index+(c==']'?1:-1);
+                if(wanted>=0 && (c=='G' || wanted<turn_count) && turn_step(wanted)) break;
+                if(ok) graphics_mode();
+                continue;
+            }
+#endif
+            if(c=='C') {
+                route_id=0;
+#ifdef A2_DIRECTIONS
+                turn_count=0;
+#endif
+                break;
+            }
 #endif
             if(c=='H'||c==8) dx=-1;
             else if(c=='L'||c==21) dx=1;

@@ -118,6 +118,22 @@ class TestRouting(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"cancelled"):
             p.route((15,2),(9985,2),cancelled=lambda:True)
 
+    def test_turn_positions(self):
+        g=RoadGraph()
+        nodes={1:(0,0),2:(100,0),3:(100,100)}
+        g.add_way([1,2],nodes,{"highway":"primary","name":"First"},1)
+        g.add_way([2,3],nodes,{"highway":"primary","name":"Second"},2)
+        g.finish()
+        for graph in (g,PackedRoadGraph.from_graph(g)):
+            r=graph.route((25,0),(100,75))
+            self.assertEqual(r.turn_points,[(25,0),(100,0),(100,75)])
+            self.assertEqual([step[0] for step in r.steps],
+                             ["Start on First","Turn left onto Second","Arrive at destination"])
+            self.assertAlmostEqual(r.steps[0][1],75,places=4)
+            self.assertAlmostEqual(r.steps[1][1],75,places=4)
+            self.assertEqual(graph.route((25,0),(75,0)).turn_points,[(25,0),(75,0)])
+            self.assertEqual(graph.route((25,0),(25,0)).turn_points,[(25,0)])
+
     def test_packed_cycles_and_oneway(self):
         g=RoadGraph()
         nodes={1:(0,0),2:(100,0),3:(100,100),4:(0,100)}
@@ -215,6 +231,17 @@ class TestRouting(unittest.TestCase):
             head,body=req(f"DIRECTIONS {rid}")
             self.assertTrue(head.startswith(b"STEPS "),head)
             self.assertIn(b"Arrive at destination",body)
+            steps=int(head.split()[1])
+            head,body=req(f"TURN {rid} 0")
+            fields=head.split()
+            self.assertEqual(fields[:3],[b"TURN",b"0",str(steps).encode()])
+            self.assertTrue(body.startswith(b"Start on"))
+            head,body=req(f"TURN {rid} {steps-1}")
+            self.assertEqual(body,b"Arrive at destination\n")
+            self.assertEqual(int(head.split()[1]),steps-1)
+            head,body=req(f"TURN {rid} {steps}")
+            self.assertTrue(head.startswith(b"ERR "))
+            self.assertIn("Start on",subprocess.check_output(["./mapdump","-p",str(port),"--turn",str(rid),"0"],text=True))
             self.assertIn("Arrive at destination",subprocess.check_output(["./mapdump","-p",str(port),"--directions",str(rid)],text=True))
             self.assertGreater(dist,1000)
             self.assertGreater(secs,0)

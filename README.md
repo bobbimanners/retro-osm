@@ -1,4 +1,4 @@
-# RetroMap 0.16 (feature-class spatial indexes)
+# RetroMap 0.17 (turn-by-turn route browsing)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,7 +23,7 @@ Components:
 
 ## Quick start (synthetic map)
 
-Version 0.16 adds feature-class-aware spatial indexes for faster wide-area maps, retaining 0.15 packed routing and 0.14 disk-backed geometry.
+Version 0.17 adds position-aware turn-by-turn browsing on X11 and Apple II, retaining 0.16 feature-class spatial indexes.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -75,16 +75,20 @@ In the X11 client:
    in the footer (fastest is displayed; D/S choose and calculate again).
 4. The client fits the route, shows estimated distance and duration, and
    draws it in purple. Pan/zoom/filter normally. C clears the route.
-5. Press G to retrieve directions. Use [ and ] to browse the instructions
-   in the footer; all retrieved instructions are also printed to stdout.
-   Up to 256 entries are displayed by the X11/headless client.
+5. Press G to start the turn-by-turn browser. The map centres on the
+   snapped starting point at a 1,500 m width. Use [ and ] to step backward
+   and forward; the map recentres on each manoeuvre, preserving subsequent
+   manual zoom changes. The footer and stdout show the current instruction
+   and distance to the next instruction. G restarts at the first step.
+   C clears the route and guidance. The browser fetches one step at a time
+   (no 256-step limit). This is manual route browsing, not live GPS guidance.
 
 Route calculations use the existing cancellable worker. A new map/search
 request supersedes a calculation in progress. O records the current centre;
 search can take you to either endpoint without losing the recorded origin.
 For an Apple II route-enabled build see apple2/README.md. It gets the same
-server-side turn rules and a wider monochrome route, but directions and
-comparison controls are X11-only to preserve memory.
+server-side turn rules and a wider monochrome route, plus a paged manual
+directions browser. Comparative totals are X11-only.
 
 ### Persistent map cache
 
@@ -132,7 +136,8 @@ The result is ROUTED id metres seconds latitude_e6 longitude_e6 span_metres.
 Use the returned centre/width (convert coordinates from microdegrees) and
 ID with --route-id ID to inspect the map data. The server holds the last 16
 routes in memory; IDs are lost on restart and expire as newer routes arrive.
-Use ./mapdump --directions ID for the textual itinerary.
+Use ./mapdump --directions ID for the textual itinerary (up to 256 entries),
+or ./mapdump --turn ID INDEX for an individual located step (zero-based).
 
 ### Routing protocol
 
@@ -143,6 +148,17 @@ Use ./mapdump --directions ID for the textual itinerary.
     STEPS count
     metres seconds instruction text
     ...
+
+    TURN id index
+    TURN index count latitude_e6 longitude_e6 metres seconds
+    instruction text
+
+TURN index is zero-based. Count includes the final arrival step. Coordinates
+refer to the start of that instruction (snapped origin for the first,
+junction for a turn, snapped destination for arrival). Metres and seconds
+describe travel until the next instruction, or zero on arrival. The second
+line is at most 80 ASCII characters, sized for the Apple II's two text
+rows. Legacy DIRECTIONS remains unchanged.
 
 All coordinates and result fields are signed decimal integers (route ID,
 distance, duration and span are nonnegative). ERR replies use the normal

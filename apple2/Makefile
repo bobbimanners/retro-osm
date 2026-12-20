@@ -2,8 +2,12 @@ MOS_CC = mos-apple2-clang
 HOSTCC = cc
 CFLAGS = -Oz -flto -Wall -Wextra
 A2_ROUTING ?= 1
+A2_DIRECTIONS ?= 1
 ifeq ($(A2_ROUTING),1)
 CFLAGS += -DA2_ROUTING
+ifeq ($(A2_DIRECTIONS),1)
+CFLAGS += -DA2_DIRECTIONS
+endif
 endif
 LDFLAGS = -Wl,-Map,retromap.map,-T,dhgr.ld
 
@@ -22,7 +26,7 @@ coretest: coretest.c mapcore.c mapcore.h
 nettest: nettest.c w5100.c config.c config.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ nettest.c config.c
 searchtest: searchtest.c retromap.c mapcore.c config.c mapcore.h config.h w5100.h
-	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -DA2_ROUTING -o $@ searchtest.c mapcore.c config.c
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -DA2_ROUTING -DA2_DIRECTIONS -o $@ searchtest.c mapcore.c config.c
 test: coretest nettest searchtest
 	./coretest
 	./nettest

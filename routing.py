@@ -49,6 +49,7 @@ class Route:
     distance: float
     seconds: float
     steps: list = field(default_factory=list)
+    turn_points: list = field(default_factory=list)
 
 class RoadGraph:
     def __init__(self,db=None,existing=False):
@@ -152,8 +153,9 @@ class RoadGraph:
         key=(n,a)
         return b not in self.no.get(key,()) and (key not in self.only or b in self.only[key])
 
-    def directions(self,parts):
+    def directions(self,parts,start,end):
         steps=[]
+        turn_points=[]
         previous=None
         name=None; previous_way=None
         for arc,d,seconds in parts:
@@ -171,11 +173,14 @@ class RoadGraph:
             elif abs(angle)<25: action="Continue onto"
             elif angle>0: action="Turn left onto"
             else: action="Turn right onto"
-            if action: steps.append([action+" "+road,0.,0.])
+            if action:
+                turn_points.append(start if not steps else p)
+                steps.append([action+" "+road,0.,0.])
             steps[-1][1]+=d; steps[-1][2]+=seconds
             name=road; previous=heading; previous_way=self.ways[i]
         steps.append(["Arrive at destination",0.,0.])
-        return steps
+        turn_points.append(end)
+        return steps,turn_points
 
     def snap(self,p):
         # Regional Mercator data; find the closest legal segment within 1 km.
@@ -288,7 +293,8 @@ class RoadGraph:
                     points.append(self.points[v if a>0 else u])
                     parts.append((a,d,d/(f if a>0 else b)))
         points.append(ep); parts.append(final_leg)
-        return Route([p for i,p in enumerate(points) if not i or p!=points[i-1]],*best,self.directions(parts))
+        steps,turn_points=self.directions(parts,sp,ep)
+        return Route([p for i,p in enumerate(points) if not i or p!=points[i-1]],*best,steps,turn_points)
 
 
 class PackedCoordinates:

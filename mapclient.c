@@ -421,6 +421,32 @@ error:
     close_server(fd); return 0;
 }
 
+struct turn_reply { int index,count; long lat,lon,metres,seconds; char text[81]; };
+static int get_turn(long id,int index,struct turn_reply *t)
+{
+    int fd=connect_server(20);
+    char cmd[64],line[256],extra;
+    if(fd<0) return 0;
+    snprintf(cmd,sizeof cmd,"TURN %ld %d\n",id,index);
+    if(!send_all(fd,cmd,strlen(cmd)) || !read_line(fd,line,sizeof line)) {
+        fail("No turn reply"); goto bad;
+    }
+    if(sscanf(line,"TURN %d %d %ld %ld %ld %ld %c",&t->index,&t->count,
+              &t->lat,&t->lon,&t->metres,&t->seconds,&extra)!=6) {
+        fail(line); goto bad;
+    }
+    if(t->index!=index || t->index<0 || t->index>=t->count ||
+       t->lat < -85051128L || t->lat>85051128L || t->lon < -180000000L ||
+       t->lon>180000000L || t->metres<0 || t->seconds<0 ||
+       !read_line(fd,line,sizeof line) || !line[0] || strlen(line)>80) {
+        fail("Invalid turn reply"); goto bad;
+    }
+    strcpy(t->text,line);
+    close_server(fd); return 1;
+bad:
+    close_server(fd); return 0;
+}
+
 /* Read errors are reported before closing the socket can overwrite errno. */
 static void map_read_error(const char *what)
 {
@@ -478,15 +504,15 @@ static char ui_notice[256],route_notice[160];
 static int origin_set,dest_set;
 static double dest_lat,dest_lon;
 static char dest_notice[256];
-static struct instruction ui_steps[MAXSTEPS];
-static int step_count,step_index;
+static char guidance_notice[160];
+static int step_count,step_index,step_requested;
 static double origin_lat,origin_lon;
 struct completion {
     struct job job;
     Pixmap pixmap;
     int count,ok;
     struct route_reply route,other;
-    struct instruction steps[MAXSTEPS];
+    struct turn_reply turn;
     struct result results[FINDMAX];
     char message[256];
 };
@@ -644,7 +670,7 @@ static void expose(void)
 {
     int w,h,cells,n;
     char first[256];
-    const char *notice=ui_notice[0]?ui_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  Right click: destination";
+    const char *notice=ui_notice[0]?ui_notice:guidance_notice[0]?guidance_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  Right click: destination";
     if(backing) {
         w=displayed.width<ui.width?displayed.width:ui.width;
         h=displayed.height+FOOTER<ui.height+FOOTER?displayed.height+FOOTER:ui.height+FOOTER;
@@ -759,7 +785,7 @@ static void *worker(void *unused)
             if(c.ok && j.force==2) c.ok=plan_route(1,j.at_lat,j.at_lon,j.end_lat,j.end_lon,&c.other);
             if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
         } else if(j.kind==JOB_DIRECTIONS) {
-            c.ok=get_directions(j.view.route_id,c.steps,&c.count);
+            c.ok=get_turn(j.view.route_id,j.force,&c.turn);
             if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
         } else {
             c.ok=reverse_place(j.at_lat,j.at_lon,c.message,sizeof c.message);
@@ -827,7 +853,7 @@ static void consume(void)
         else { search_mode=1; snprintf(search_message,sizeof search_message,"%s",c.ok?"No matches; edit query or Esc":c.message); }
     } else if(c.job.kind==JOB_ROUTE) {
         if(c.ok) {
-            step_count=0; ui.route_id=c.route.id; ui.lat=c.route.lat/1e6; ui.lon=c.route.lon/1e6; ui.span=c.route.span;
+            step_count=0; guidance_notice[0]=0; ui.route_id=c.route.id; ui.lat=c.route.lat/1e6; ui.lon=c.route.lon/1e6; ui.span=c.route.span;
             if(ui.width>ui.height*1.6) ui.span*=ui.width/(ui.height*1.6);
             if(ui.span>10000000) ui.span=10000000;
             snprintf(route_notice,sizeof route_notice,"%s route: %.2f km, %.1f min | C: clear",
@@ -842,14 +868,18 @@ static void consume(void)
         snprintf(ui_notice,sizeof ui_notice,"%s",c.message);
     } else if(c.job.kind==JOB_DIRECTIONS) {
         if(c.ok) {
-            int i;
-            step_count=c.count; step_index=0;
-            memcpy(ui_steps,c.steps,(size_t)step_count*sizeof ui_steps[0]);
-            for(i=0;i<step_count;i++)
-                printf("%d. %s (%ld m, %ld s)\n",i+1,ui_steps[i].text,ui_steps[i].metres,ui_steps[i].seconds);
-            fflush(stdout);
-            snprintf(ui_notice,sizeof ui_notice,"1/%d: %s (%ld m) | [ ] steps",step_count,ui_steps[0].text,ui_steps[0].metres);
-        } else snprintf(ui_notice,sizeof ui_notice,"%s",c.message);
+            if(!step_count) ui.span=1500;
+            step_count=c.turn.count; step_index=step_requested=c.turn.index;
+            ui.lat=c.turn.lat/1e6; ui.lon=c.turn.lon/1e6;
+            snprintf(guidance_notice,sizeof guidance_notice,"%d/%d: %s (%ld m) | [ ] steps",
+                     step_index+1,step_count,c.turn.text,c.turn.metres);
+            printf("%s\n",guidance_notice); fflush(stdout);
+            submit(JOB_MAP,0,0,0);
+            return;
+        } else {
+            step_requested=step_index;
+            snprintf(ui_notice,sizeof ui_notice,"%s",c.message);
+        }
     } else {
         snprintf(dest_notice,sizeof dest_notice,"Destination: %.220s",c.ok?c.message:"selected coordinates (address unavailable)");
         printf("%s\n",dest_notice); fflush(stdout);
@@ -973,7 +1003,7 @@ static int gui(void)
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.15.1");
+    XStoreName(dpy,win,"RetroMap 0.17");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -1056,14 +1086,18 @@ static int gui(void)
                 }
                 else { snprintf(ui_notice,sizeof ui_notice,"Set origin at map centre with O first"); expose(); }
             }
-            else if(key==XK_g && ui.route_id) submit(JOB_DIRECTIONS,0,0,0);
-            else if((key==XK_bracketleft || key==XK_bracketright) && step_count) {
-                if(key==XK_bracketleft && step_index>0) step_index--;
-                if(key==XK_bracketright && step_index+1<step_count) step_index++;
-                snprintf(ui_notice,sizeof ui_notice,"%d/%d: %s (%ld m) | [ ] steps",step_index+1,step_count,ui_steps[step_index].text,ui_steps[step_index].metres);
-                expose();
+            else if(key==XK_g && ui.route_id) {
+                step_count=0; step_index=step_requested=0; guidance_notice[0]=0;
+                submit(JOB_DIRECTIONS,0,0,0);
             }
-            else if(key==XK_c) { ui.route_id=0; step_count=0; route_notice[0]=0; redraw(); }
+            else if((key==XK_bracketleft || key==XK_bracketright) && step_count) {
+                int next=step_requested+(key==XK_bracketleft?-1:1);
+                if(next>=0 && next<step_count) {
+                    step_requested=next;
+                    submit(JOB_DIRECTIONS,next,0,0);
+                }
+            }
+            else if(key==XK_c) { ui.route_id=0; step_count=0; guidance_notice[0]=0; route_notice[0]=0; redraw(); }
             else if(key==XK_m) { ui.marker_on=0; dest_set=0; dest_notice[0]=0; redraw(); }
             else if(key==XK_i) lookup_pointer(ev.xkey.x,ev.xkey.y);
             else if(key==XK_p) changed=center_pointer(ev.xkey.x,ev.xkey.y);
@@ -1114,7 +1148,7 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
 }
 int main(int argc,char **argv)
 {
@@ -1123,7 +1157,8 @@ int main(int argc,char **argv)
     int reverse_query=0,route_query=0,shortest=0;
     double ends[4]={0,0,0,0};
     struct route_reply rr;
-    long directions_id=0;
+    long directions_id=0,turn_id=0;
+    int turn_index=0;
     double revlat=0,revlon=0;
     char address[256];
     signal(SIGPIPE,SIG_IGN);
@@ -1145,6 +1180,10 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"--dump")) dump=1;
         else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
         else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }
+        else if(!strcmp(argv[i],"--turn") && i+2<argc) {
+            turn_id=atol(argv[++i]); turn_index=atoi(argv[++i]);
+            if(turn_id<=0 || turn_index<0) { usage(argv[0]); return 1; }
+        }
         else if(!strcmp(argv[i],"--directions") && i+1<argc) directions_id=atol(argv[++i]);
         else if(!strcmp(argv[i],"--route-id") && i+1<argc) route_id=atol(argv[++i]);
         else if(!strcmp(argv[i],"--route") && i+5<argc) {
@@ -1165,6 +1204,12 @@ int main(int argc,char **argv)
     if(!(lat>=-MAXLAT && lat<=MAXLAT && lon>=-180 && lon<=180 && span>=10 && span<=10000000)
         || port<1 || port>65535 || width<16 || width>4096 || height<16 || height>4096) {
         usage(argv[0]); return 1;
+    }
+    if(turn_id) {
+        struct turn_reply turn;
+        if(!get_turn(turn_id,turn_index,&turn)) { fprintf(stderr,"%s\n",error_text); return 1; }
+        printf("%d/%d %ld %ld %ld m %ld s %s\n",turn.index+1,turn.count,turn.lat,turn.lon,turn.metres,turn.seconds,turn.text);
+        return 0;
     }
     if(directions_id) {
         static struct instruction steps[MAXSTEPS];

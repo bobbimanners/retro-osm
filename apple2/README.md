@@ -50,22 +50,41 @@ drawing/copying progress on the 40-column text screen.
 
 ## Optional experimental routing
 
-The default build retains the normal map and search features. To enable
-routing controls, run:
+Routing and manual directions are enabled by default. Rebuild with:
 
     make clean
-    make A2_ROUTING=1
+    make A2_ROUTING=1 A2_DIRECTIONS=1
 
-This optional code has host-side parser tests but has not been linked with
-the LLVM-MOS Apple II SDK or tested on hardware. It may exceed the remaining
-low/high memory space. If so, use the default build while we optimize it.
+The new directions code has native parser/UI tests, but its linker fit and
+behaviour on hardware must still be verified. The memory-fit follow-up
+reuses the 256-byte receive buffer for command/status strings and replaces
+the 560-byte x lookup with a 56-byte periodic packed table. This saves
+604 bytes of static storage before code size changes, without reducing
+the network receive size or changing the DHGR framebuffer layout.
+A subsequent memory-fit adjustment stores only the 64 repeating scanline
+offsets and relocates the 256-byte I/O union into the recovered low
+scratch space. The three 64-line bands differ by 40 bytes each; the
+framebuffer layout and 512-byte scratch reservation remain unchanged. If it does not fit, build
+with A2_DIRECTIONS=0 to retain routing without guidance, or A2_ROUTING=0
+for the smaller map/search client.
 Start the server with --routing. Use O to record the current map centre,
 F or pan to find the destination, D for fastest or S for shortest route.
 A result screen shows distance (metres) and estimated time (seconds).
 Press a key to see the route as a seven-dot-wide brush with a three-row
 vertical footprint, then C to clear. Node-via turn restrictions are computed
-by the server; comparative totals and step instructions remain X11-only. ESC
-cancels the network request. See ../README.md for important routing limits.
+by the server; comparative totals remain X11-only. ESC cancels the
+network request. See ../README.md for important routing limits.
+
+### Manual turn-by-turn browsing
+
+After calculating a route, press G to show its first instruction on the
+40-column text screen. The distance is to the following instruction.
+Press Return to centre the DHGR map on that manoeuvre (1,500 m width), or
+ESC to return to the previous view. From the map, press [ or ] for the
+previous or next turn, then Return to centre it. G starts over; C clears
+the route. Only one instruction is fetched and displayed at a time, so
+even long routes do not require an in-memory itinerary. This is not
+automatic GPS guidance yet.
 
 ## Keys
 
@@ -150,6 +169,11 @@ BITMAP_LABEL: u8 style; little-endian u16 x, y, width; u8 height;
 ceil(width/8)*height bytes, each row padded to a byte, MSB first.
 The old A2MAP (8 KiB, horizontal TEXT) remains accepted for 0.7.
 Server returns ERR on invalid input. A2MAP2 is a 560x184 DHGR viewport.
+
+Directions use TURN id index (zero-based) and receive
+TURN index count latitude_e6 longitude_e6 metres seconds followed by
+a separate ASCII instruction line of at most 80 characters. Both lines
+fit the existing 128-byte receive-header buffer.
 
 ## Source layout
 

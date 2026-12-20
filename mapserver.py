@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.16: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.17: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
@@ -970,7 +970,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.16 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.17 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1119,6 +1119,19 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"TURN "):
+                _,rid,index=line.decode("ascii").split()
+                route=self.get_route(rid)
+                index=int(index)
+                if route is None or not 0<=index<len(route.steps):
+                    raise ValueError("invalid turn index")
+                x,y=route.turn_points[index]
+                lat=max(-85051128,min(85051128,round(math.degrees(math.atan(math.sinh(y/R)))*1e6)))
+                lon=max(-180000000,min(180000000,round(math.degrees(x/R)*1e6)))
+                text,metres,seconds=route.steps[index]
+                text=" ".join(text.split()).encode("ascii","replace")[:80]
+                self.wfile.write(f"TURN {index} {len(route.steps)} {lat} {lon} {round(metres)} {round(seconds)}\n".encode("ascii")+text+b"\n")
+                return
             if line.startswith(b"DIRECTIONS "):
                 _,rid=line.decode("ascii").split()
                 route=self.get_route(rid)
@@ -1223,7 +1236,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.16 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.17 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
