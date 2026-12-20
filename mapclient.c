@@ -31,6 +31,7 @@
 
 static const char *host="127.0.0.1";
 static int port=8765;
+static int map_timeout=120; /* seconds of network inactivity; still cancellable */
 static double lat=43.75,lon=-79.58,span=6000.0;
 static int width=800,height=578;
 static char error_text[256];
@@ -140,7 +141,8 @@ static int read_all(int fd,void *p,size_t n)
     while(n) {
         k=recv(fd,s,n,0);
         if(k<0 && errno==EINTR) continue;
-        if(k<=0) return 0;
+        if(k==0) { errno=0; return 0; } /* distinguish EOF from a timeout */
+        if(k<0) return 0;
         s+=k; n-=(size_t)k;
     }
     return 1;
@@ -310,6 +312,7 @@ static int read_line(int fd,char *buf,size_t size)
         if(buf[i]=='\n') { buf[i]=0; return 1; }
     }
     buf[size-1]=0;
+    errno=EMSGSIZE;
     return 0;
 }
 static int find_places(const char *query)
@@ -418,6 +421,20 @@ error:
     close_server(fd); return 0;
 }
 
+/* Read errors are reported before closing the socket can overwrite errno. */
+static void map_read_error(const char *what)
+{
+    int e=errno;
+    if(e==EAGAIN || e==EWOULDBLOCK || e==ETIMEDOUT)
+        snprintf(error_text,sizeof error_text,"Map %s timed out after %d s",what,map_timeout);
+    else if(!e)
+        snprintf(error_text,sizeof error_text,"Server closed connection before complete map %s",what);
+    else if(e==EMSGSIZE)
+        fail("Map reply header too long");
+    else
+        snprintf(error_text,sizeof error_text,"Map %s read failed: %.160s",what,strerror(e));
+}
+
 static int request(const char *profile)
 {
     int fd=-1,version;
@@ -425,17 +442,19 @@ static int request(const char *profile)
     char command[200],head[256];
     unsigned char *next=NULL;
     free(payload); payload=NULL; payload_len=0;
-    fd=connect_server(10);
+    fd=connect_server(map_timeout);
     if(fd<0) return 0;
     if(route_id) snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s %ld\n",lat,lon,span,width,height,profile,route_id);
     else snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s\n",lat,lon,span,width,height,profile);
     if(!send_all(fd,command,strlen(command))) { fail("Send failed"); goto bad; }
-    if(!read_line(fd,head,sizeof head)) { fail("Incomplete reply"); goto bad; }
-    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>4) || amount<1 || amount>MAPMAX) {
+    if(!read_line(fd,head,sizeof head)) { map_read_error("reply"); goto bad; }
+    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>4)) {
         fail(head); goto bad;
     }
+    if(amount<1 || amount>MAPMAX) { fail("Map reply exceeds valid payload size"); goto bad; }
     next=(unsigned char *)malloc((size_t)amount);
-    if(!next || !read_all(fd,next,(size_t)amount)) { fail("Incomplete map data"); goto bad; }
+    if(!next) { fail("Not enough memory for map reply"); goto bad; }
+    if(!read_all(fd,next,(size_t)amount)) { map_read_error("data"); goto bad; }
     payload_version=version;
     if(!decode(next,(size_t)amount,0)) { fail("Invalid display list"); goto bad; }
     close_server(fd);
@@ -954,7 +973,7 @@ static int gui(void)
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.12");
+    XStoreName(dpy,win,"RetroMap 0.15.1");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -1095,7 +1114,7 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID]\n",name);
 }
 int main(int argc,char **argv)
 {
@@ -1117,6 +1136,12 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"-c") && i+2<argc) { lat=atof(argv[++i]); lon=atof(argv[++i]); }
         else if(!strcmp(argv[i],"-s") && i+1<argc) span=atof(argv[++i]);
         else if(!strcmp(argv[i],"-g") && i+2<argc) { width=atoi(argv[++i]); height=atoi(argv[++i]); }
+        else if(!strcmp(argv[i],"--map-timeout") && i+1<argc) {
+            char *end;
+            long n=strtol(argv[++i],&end,10);
+            if(*end || n<1 || n>3600) { usage(argv[0]); return 1; }
+            map_timeout=(int)n;
+        }
         else if(!strcmp(argv[i],"--dump")) dump=1;
         else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
         else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }

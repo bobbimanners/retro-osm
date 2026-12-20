@@ -1,4 +1,4 @@
-# RetroMap 0.15 (packed routing graph)
+# RetroMap 0.16 (feature-class spatial indexes)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,7 +23,7 @@ Components:
 
 ## Quick start (synthetic map)
 
-Version 0.15 packs the routing graph into numeric arrays and skips non-junction road vertices during A* search, retaining 0.14 disk-backed geometry.
+Version 0.16 adds feature-class-aware spatial indexes for faster wide-area maps, retaining 0.15 packed routing and 0.14 disk-backed geometry.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -109,6 +109,20 @@ than the compressed PBF). If the cache becomes corrupt, delete it and
 restart. Version 0.12 keeps the 0.11 base cache compatible and builds a separate
 shoreline cache named <cache>.water.sqlite on first use. Import/restore timings for the real GTA extract are unmeasured.
 
+Version 0.16 adds an R-tree for each feature class, plus an overview-scale
+dimension for water polygons and shoreline fragments. Selective zoom levels
+query only the relevant trees; close-up views requesting most feature
+classes retain the original 2-D R-tree. Exact water-area/extent filtering
+is unchanged. Geometry storage and route indexes are unaffected.
+
+Existing caches are upgraded in place (including the shoreline sidecar)
+on first startup, with progress messages, in one SQLite transaction.
+This does not reparse the PBF or rebuild the routing graph cache. Allow
+extra disk space for the indexes; the original bounds tree is retained
+for close-up requests and older server compatibility. Read-only caches
+or failed upgrades fall back to the original spatial query. The drawing
+order among equal-priority/equal-length features may vary.
+
 Headless test (demo coordinates):
 
     make mapdump
@@ -180,6 +194,14 @@ segment, while the R-tree is queried from disk when using --cache.
 On-the-fly contraction still reads the individual segments along a chain
 to accumulate costs; equal-cost routes may choose a different valid path.
 Real-world routing throughput and RAM savings depend on road topology.
+
+### Slow large map requests
+
+X11 map requests now allow 120 seconds of socket inactivity by default
+(previously 10 seconds). Override with `--map-timeout SECONDS` (1–3600).
+Panning, zooming and resizing still cancel outdated requests immediately.
+The server logs the viewport, compilation time, cancellations and any
+send failures. The 4 MiB display-list limit is unchanged.
 
 ### Client-side feature filtering
 

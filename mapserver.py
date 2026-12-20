@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.15: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.16: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
@@ -88,12 +88,87 @@ def style(tags):
     return None
 
 
+# One R-tree per feature class. For lakes/shorelines, a third dimension
+# stores the largest projected metres/pixel scale at which they can survive
+# overview filtering. Keep the old bounds tree for older server versions.
+CLASS_INDEX_MARKER="retromap_class_index_v1"
+FEATURE_KINDS=tuple(sorted(PRIORITY))
+SCALED_WATER={WATER_AREA,WATER_SHORE}
+
+
+def has_class_index(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                      (CLASS_INDEX_MARKER,)).fetchone() is not None
+
+
+def water_max_scale(kind,area,extent):
+    if kind==WATER_AREA:
+        return min(math.sqrt(area/16),area/(1.5*extent)) if extent else math.sqrt(area/16)
+    return min(extent/8,max(math.sqrt(area/16),extent/40))
+
+
+def build_class_index(db):
+    # Caller owns a transaction. The marker is committed only after all
+    # trees are populated; an interrupted upgrade rolls back in its entirety.
+    started=last=time.monotonic()
+    total=db.execute("SELECT COALESCE(MAX(id)+1,0) FROM cached_features").fetchone()[0]
+    print(f"Building feature-class spatial indexes for {total:,} features (one-time)...",flush=True)
+    inserts={}
+    batches={kind:[] for kind in FEATURE_KINDS}
+    for kind in FEATURE_KINDS:
+        columns="id,minx,maxx,miny,maxy"
+        if kind in SCALED_WATER: columns+=",minscale,maxscale"
+        db.execute(f"CREATE VIRTUAL TABLE bounds_class_{kind} USING rtree({columns})")
+        inserts[kind]=f"INSERT INTO bounds_class_{kind} VALUES("+",".join("?" for _ in columns.split(","))+")"
+    # Scan feature metadata in ID order, looking up its old spatial bounds.
+    # Do not decode/copy geometry; buffer only a few thousand bounds per class.
+    rows=db.execute("SELECT f.id,b.minx,b.maxx,b.miny,b.maxy,f.kind,f.area,f.extent "
+                    "FROM cached_features AS f CROSS JOIN bounds AS b ON b.id=f.id ORDER BY f.id")
+    for count,row in enumerate(rows,1):
+        i,x0,x1,y0,y1,kind,area,extent=row
+        record=(i,x0,x1,y0,y1)
+        if kind in SCALED_WATER:
+            scale=water_max_scale(kind,area,extent)
+            record+=(scale,scale)
+        batch=batches[kind]
+        batch.append(record)
+        if len(batch)>=4096:
+            db.executemany(inserts[kind],batch)
+            batch.clear()
+        if count%16384==0 and time.monotonic()-last>=2:
+            last=time.monotonic()
+            print(f"  Indexed {count:,}/{total:,} features ({last-started:.0f}s)",flush=True)
+    for kind,batch in batches.items():
+        if batch: db.executemany(inserts[kind],batch)
+    db.execute(f"CREATE TABLE {CLASS_INDEX_MARKER}(version INTEGER)")
+    print(f"Feature-class indexes built ({time.monotonic()-started:.1f}s)",flush=True)
+
+
+def upgrade_class_index(path,key):
+    # Existing caches are upgraded in place, transactionally. A read-only
+    # cache or insufficient disk space is not a reason to stop serving maps.
+    try:
+        db=sqlite3.connect(Path(path).resolve().as_uri()+"?mode=rw",uri=True)
+        try:
+            db.execute("PRAGMA cache_size=-32768")
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT key FROM retromap_cache").fetchone()
+            if row and row[0]==key and not has_class_index(db):
+                build_class_index(db)
+            db.commit()
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        print(f"Could not upgrade feature-class index: {e}; using original spatial index",flush=True)
+
+
 class CachedFeatures:
     """Read-only view of the feature table, not a second copy in Python RAM."""
     columns = "kind,name,shape,area,extent"
 
     def __init__(self, db):
         self.db = db
+        self.class_index=has_class_index(db)
         # Cache IDs are contiguous, starting at zero; MAX uses the primary key.
         self.count = db.execute("SELECT COALESCE(MAX(id)+1,0) FROM cached_features").fetchone()[0]
 
@@ -118,23 +193,46 @@ class CachedFeatures:
         return self.decode(row)
 
     def query(self, x0, y0, x1, y1, allowed, water_scale):
-        # CROSS JOIN keeps the spatial index on the outside of the join.
-        # Filter before returning geometry blobs to Python.
+        if allowed is not None and not allowed: return iter(())
+        # The original spatial index is efficient for close-up maps requesting
+        # nearly every class. Use disjoint class trees for selective queries.
+        if self.class_index and allowed is not None and len(allowed)<10:
+            return self.query_classes(x0,y0,x1,y1,allowed,water_scale)
         sql = ("SELECT f.kind,f.name,f.shape,f.area,f.extent FROM bounds AS b "
                "CROSS JOIN cached_features AS f ON f.id=b.id "
                "WHERE b.maxx>=? AND b.minx<=? AND b.maxy>=? AND b.miny<=?")
         args = [x0,x1,y0,y1]
         if allowed is not None:
-            if not allowed: return iter(())
             sql += " AND f.kind IN ("+",".join("?" for _ in allowed)+")"
             args.extend(sorted(allowed))
         if water_scale is not None:
-            scale = water_scale
-            sql += (" AND (f.kind!=? OR (f.area>=? AND f.area>=1.5*f.extent*?))"
-                    " AND (f.kind!=? OR (f.extent>=? AND (f.area>=? OR f.extent>=?)))")
-            args.extend((WATER_AREA,16*scale*scale,scale,
-                         WATER_SHORE,8*scale,16*scale*scale,40*scale))
+            sql += self.water_filter()
+            args.extend(self.water_args(water_scale))
         return map(self.decode,self.db.execute(sql,args))
+
+    @staticmethod
+    def water_filter():
+        return (" AND (f.kind!=? OR (f.area>=? AND f.area>=1.5*f.extent*?))"
+                " AND (f.kind!=? OR (f.extent>=? AND (f.area>=? OR f.extent>=?)))")
+
+    @staticmethod
+    def water_args(scale):
+        return (WATER_AREA,16*scale*scale,scale,
+                WATER_SHORE,8*scale,16*scale*scale,40*scale)
+
+    def query_classes(self,x0,y0,x1,y1,allowed,water_scale):
+        for kind in sorted(allowed & set(FEATURE_KINDS)):
+            sql=(f"SELECT f.kind,f.name,f.shape,f.area,f.extent FROM bounds_class_{kind} AS b "
+                 "CROSS JOIN cached_features AS f ON f.id=b.id "
+                 "WHERE b.maxx>=? AND b.minx<=? AND b.maxy>=? AND b.miny<=?")
+            args=[x0,x1,y0,y1]
+            if water_scale is not None and kind in SCALED_WATER:
+                # The R-tree uses outward-rounded float32 bounds; a small
+                # guard handles threshold arithmetic, then test exactly.
+                sql+=" AND b.maxscale>=?"+self.water_filter()
+                args.append(water_scale*(1-1e-12))
+                args.extend(self.water_args(water_scale))
+            yield from map(self.decode,self.db.execute(sql,args))
 
 
 class Map:
@@ -412,6 +510,13 @@ def load_cache(path,key,routing):
         row=db.execute("SELECT key FROM retromap_cache").fetchone()
         if not row or row[0]!=key:
             db.close(); return None
+        if not has_class_index(db):
+            db.close()
+            upgrade_class_index(path,key)
+            db=open_cache(path)
+            row=db.execute("SELECT key FROM retromap_cache").fetchone()
+            if not row or row[0]!=key:
+                db.close(); return None
         data=Map(routing,db,True)
         data.features=CachedFeatures(db)
         print(f"Using {len(data.features):,} disk-backed map features",flush=True)
@@ -448,6 +553,7 @@ def save_cache(path,key,data):
                 db.executemany("INSERT INTO cached_segments VALUES(?,?,?,?,?,?,?,?)",((i,*s,g.ways[i],g.names[i]) for i,s in enumerate(g.segments)))
                 db.execute("CREATE TABLE cached_turns(kind,node,arrival,departure)")
                 db.executemany("INSERT INTO cached_turns VALUES(?,?,?,?)",((kind,n,a,b) for kind,table in enumerate((g.no,g.only)) for (n,a),bs in table.items() for b in (bs or {0})))
+            build_class_index(db)
         os.replace(tmp,dest)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
@@ -864,7 +970,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.15 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.16 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1069,11 +1175,20 @@ class Handler(socketserver.StreamRequestHandler):
                 raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR|DHGR")
             if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
                 raise ValueError("invalid viewport")
+            description="%s %.5f %.5f %.0fm %dx%d %s"%(self.client_address[0],lat,lon,span,w,h,profile)
+            started=time.monotonic()
+            print("Compiling map: "+description,flush=True)
             payload=compile_map(self.server.map,lat,lon,span,w,h,profile,self.disconnected,route)
+            elapsed=time.monotonic()-started
             if payload is None:
+                print(f"Map cancelled: {description} ({elapsed:.2f}s)",flush=True)
                 return
-            self.wfile.write(("OK %d %d\n"%(4 if route else (3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1)),len(payload))).encode("ascii")+payload)
-            print("%s %.5f %.5f %.0fm %dx%d %s: %d bytes"%(self.client_address[0],lat,lon,span,w,h,profile,len(payload)),flush=True)
+            print(f"Compiled map: {description}: {len(payload)} bytes ({elapsed:.2f}s)",flush=True)
+            try:
+                self.wfile.write(("OK %d %d\n"%(4 if route else (3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1)),len(payload))).encode("ascii")+payload)
+            except OSError as e:
+                print(f"Map send failed: {description}: {e}",flush=True)
+                return
         except (ValueError, UnicodeError) as e:
             try:
                 self.wfile.write(("ERR "+str(e)+"\n").encode("ascii","replace"))
@@ -1108,7 +1223,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.15 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.16 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

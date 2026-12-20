@@ -7,12 +7,14 @@ import threading
 import urllib.parse
 import os
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
 import time
 import tempfile
 import unittest
+from unittest import mock
 import mapserver as m
 
 HERE=os.path.dirname(os.path.abspath(__file__))
@@ -259,6 +261,59 @@ class TestMap(unittest.TestCase):
                 disk.db.close()
         data.db.close()
 
+    def test_class_index_upgrade_and_overview_filters(self):
+        data=m.Map()
+        for k in m.FEATURE_KINDS:
+            data.add(k,str(k),[(0,0),(50,100)])
+        # These include water right at cutoff boundaries, long skinny areas,
+        # and very long incomplete shoreline runs.
+        for i,(area,extent) in enumerate(((160000,1000),(159999,1000),
+                (150000,1000),(160000,2000),(1,4000),(160000,800),(0,799))):
+            for kind in (m.WATER_AREA,m.WATER_SHORE):
+                data.add(kind,f"{kind}-{i}",[(i,0),(i,20)],(area,extent))
+        data.db.commit()
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"legacy.sqlite")
+            m.save_cache(path,"test",data)
+            # Simulate a cache created by 0.15.1.
+            with sqlite3.connect(path) as db:
+                for kind in m.FEATURE_KINDS:
+                    db.execute(f"DROP TABLE bounds_class_{kind}")
+                db.execute(f"DROP TABLE {m.CLASS_INDEX_MARKER}")
+            # A failed optional migration must roll back and serve with the
+            # old index, not invalidate or rebuild source data.
+            def abort_build(db):
+                db.execute(f"CREATE TABLE {m.CLASS_INDEX_MARKER}(version)")
+                raise sqlite3.OperationalError("simulated disk full")
+            with mock.patch.object(m,"build_class_index",abort_build):
+                disk=m.load_cache(path,"test",False)
+                self.assertFalse(disk.features.class_index)
+                disk.db.close()
+            with sqlite3.connect(path) as db:
+                self.assertFalse(m.has_class_index(db))
+            disk=m.load_cache(path,"test",False)
+            try:
+                self.assertTrue(disk.features.class_index)
+                self.assertEqual(list(disk.features),list(data.features))
+                for scale in (None,1,99.9999999,100,100.0000001,1000):
+                    for allowed in ({m.MOTORWAY,m.MAIN},{m.WATER_AREA,m.WATER_SHORE},
+                                    {m.WATER_AREA,m.WATER_SHORE,m.MOTORWAY},set()):
+                        disk.features.class_index=False
+                        old=list(disk.query(-100,-100,100,100,allowed,scale))
+                        disk.features.class_index=True
+                        new=list(disk.query(-100,-100,100,100,allowed,scale))
+                        self.assertCountEqual([repr(row) for row in old],[repr(row) for row in new])
+                for kind in m.FEATURE_KINDS:
+                    count=disk.db.execute(f"SELECT COUNT(*) FROM bounds_class_{kind}").fetchone()[0]
+                    self.assertEqual(count,sum(f[0]==kind for f in data.features))
+            finally:
+                disk.db.close()
+            stamp=os.stat(path).st_mtime_ns
+            disk=m.load_cache(path,"test",False)
+            disk.db.close()
+            self.assertEqual(stamp,os.stat(path).st_mtime_ns)
+        data.db.close()
+
     def test_shore_join_by_id(self):
         self.assertEqual(list(m.stitch_shores([[2,3],[2,1],[4,3],[1,4]])),[[2,3,4,1,2]])
         # Touching unrelated geometry is never joined purely by coordinates.
@@ -339,7 +394,7 @@ class TestMap(unittest.TestCase):
                         self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.15",seen[0][2])
+                self.assertIn("RetroMap/0.16",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
                     sock.sendall(b"A2FIND Missing\n")
@@ -371,6 +426,37 @@ class TestMap(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
                 thread.join(timeout=2)
+
+    def test_map_reply_timeout_and_errors(self):
+        def exchange(reply,delay=0,timeout=None):
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1",0)); listener.listen(1)
+                port=listener.getsockname()[1]
+                def serve():
+                    with listener.accept()[0] as conn:
+                        conn.settimeout(3)
+                        with conn.makefile("rb") as f: f.readline()
+                        time.sleep(delay)
+                        try: conn.sendall(reply)
+                        except OSError: pass
+                thread=threading.Thread(target=serve,daemon=True)
+                thread.start()
+                args=[os.path.join(HERE,"mapdump"),"-p",str(port)]
+                if timeout is not None: args.extend(("--map-timeout",str(timeout)))
+                result=subprocess.run(args,capture_output=True,text=True,timeout=5)
+                thread.join(4)
+                return result
+        result=exchange(b"OK 3 1\n\0",delay=1.3,timeout=1)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn("Map reply timed out after 1 s",result.stderr)
+        result=exchange(b"OK 3 1\n\0",delay=1.3)
+        self.assertEqual(result.returncode,0,result.stderr)
+        result=exchange(b"")
+        self.assertIn("Server closed connection before complete map reply",result.stderr)
+        result=exchange(b"OK 3 2\n\0")
+        self.assertIn("Server closed connection before complete map data",result.stderr)
+        result=exchange(b"OK 3 4194305\n")
+        self.assertIn("Map reply exceeds valid payload size",result.stderr)
 
     def test_network_and_c_decoder(self):
         with tempfile.TemporaryDirectory() as tmp:
