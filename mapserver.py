@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""RetroMap v0.10: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.11: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict
-from routing import RoadGraph
+from routing import RoadGraph, unit
 import a2font
 import hashlib
 import json
@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+import tempfile
 import xml.etree.ElementTree as ET
 
 R = 6378137.0
@@ -86,12 +87,12 @@ def style(tags):
 
 
 class Map:
-    def __init__(self, routing=False):
-        self.graph = RoadGraph() if routing else None
+    def __init__(self, routing=False, db=None, existing=False):
+        self.db = db if db is not None else sqlite3.connect(":memory:")
+        self.graph = RoadGraph(self.db,existing) if routing else None
         self.routes = OrderedDict()
         self.next_route = 1
-        self.db = sqlite3.connect(":memory:")
-        self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
+        if not existing: self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
         self.features = []
 
     def add(self, kind, name, points):
@@ -143,7 +144,7 @@ def load_xml(stream, data):
                 if kind is not None or data.graph:
                     refs = [int(n.attrib["ref"]) for n in elem.findall("nd")]
                 if data.graph:
-                    data.graph.add_way(refs,nodes,tags)
+                    data.graph.add_way(refs,nodes,tags,int(elem.attrib["id"]))
                 if kind is not None:
                     # Break at absent nodes rather than joining unrelated segments.
                     points = []
@@ -156,18 +157,23 @@ def load_xml(stream, data):
                         else:
                             points.append(p)
                     data.add(kind, tags.get("name", ""), points)
+            elif elem.tag=="relation" and data.graph:
+                tags={t.attrib["k"]:t.attrib["v"] for t in elem.findall("tag")}
+                if tags.get("type")=="restriction":
+                    data.graph.add_restriction(tags,[(n.attrib["type"],int(n.attrib["ref"]),n.attrib["role"]) for n in elem.findall("member")])
             root.clear()
         depth -= 1
     data.db.commit()
     if data.graph:
-        data.graph.finish()
+        applied=data.graph.finish()
+        print(f"Turn restrictions: {applied:,} incoming-arc rules; {data.graph.unsupported:,} unsupported relations",flush=True)
         print(f"Routing graph: {len(data.graph.points):,} vertices, {len(data.graph.segments):,} segments",flush=True)
     print("Loaded {:,} nodes, {:,} features; {:,} missing references".format(len(nodes),len(data.features),missing), flush=True)
     if missing:
         print("Warning: incomplete or non-node-first OSM input; some ways omitted.", file=sys.stderr)
 
 
-def load(path,routing=False):
+def import_map(path,routing=False):
     data = Map(routing)
     if path.endswith(".pbf"):
         # Stream XML from the osmium CLI rather than depending on a Python GIS stack.
@@ -182,6 +188,88 @@ def load(path,routing=False):
     else:
         with open(path, "rb") as f:
             load_xml(f, data)
+    return data
+
+
+# Persistent local SQLite cache (no executable pickle data).
+CACHE_VERSION=1
+def cache_key(path,routing):
+    p=Path(path).resolve()
+    st=p.stat()
+    return json.dumps([CACHE_VERSION,str(p),st.st_size,st.st_mtime_ns,bool(routing)])
+
+def load_cache(path,key,routing):
+    db=sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True)
+    try:
+        row=db.execute("SELECT key FROM retromap_cache").fetchone()
+        if not row or row[0]!=key:
+            db.close(); return None
+        data=Map(routing,db,True)
+        print("Restoring cached map features...",flush=True)
+        for kind,name,shape,area,extent in db.execute("SELECT kind,name,shape,area,extent FROM cached_features ORDER BY id"):
+            data.features.append((kind,name,list(struct.iter_unpack("<dd",shape)),area,extent))
+        if data.graph:
+            g=data.graph
+            print("Restoring cached routing graph...",flush=True)
+            for n,x,y in db.execute("SELECT id,x,y FROM cached_nodes"):
+                g.points[n]=(x,y); g.xyz[n]=unit((x,y)); g.edges[n]=[]
+            for u,v,d,f,b,w,name in db.execute("SELECT u,v,d,f,b,way,name FROM cached_segments ORDER BY id"):
+                g.add_segment(u,v,d,f,b,w,name,index=False)
+            for kind,n,a,b in db.execute("SELECT kind,node,arrival,departure FROM cached_turns"):
+                allowed=(g.only if kind else g.no).setdefault((n,a),set())
+                if b: allowed.add(b)
+                g.restricted.add(n)
+        return data
+    except Exception:
+        db.close(); raise
+
+def save_cache(path,key,data):
+    dest=Path(path).expanduser().resolve()
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    # A user-supplied cache path must not overwrite unrelated files.
+    if dest.exists():
+        with sqlite3.connect(dest.as_uri()+"?mode=ro",uri=True) as old:
+            old.execute("SELECT key FROM retromap_cache").fetchone()
+    fd,tmp=tempfile.mkstemp(prefix=dest.name+".",dir=dest.parent)
+    os.close(fd)
+    try:
+        with sqlite3.connect(tmp) as db:
+            data.db.backup(db)
+            db.execute("CREATE TABLE retromap_cache(key TEXT)")
+            db.execute("INSERT INTO retromap_cache VALUES(?)",(key,))
+            db.execute("CREATE TABLE cached_features(id INTEGER PRIMARY KEY,kind,name,shape BLOB,area,extent)")
+            db.executemany("INSERT INTO cached_features VALUES(?,?,?,?,?,?)",(
+                (i,k,n,b"".join(struct.pack("<dd",*p) for p in pts),a,e)
+                for i,(k,n,pts,a,e) in enumerate(data.features)))
+            if data.graph:
+                g=data.graph
+                db.execute("CREATE TABLE cached_nodes(id INTEGER PRIMARY KEY,x,y)")
+                db.executemany("INSERT INTO cached_nodes VALUES(?,?,?)",((n,*p) for n,p in g.points.items()))
+                db.execute("CREATE TABLE cached_segments(id INTEGER PRIMARY KEY,u,v,d,f,b,way,name)")
+                db.executemany("INSERT INTO cached_segments VALUES(?,?,?,?,?,?,?,?)",((i,*s,g.ways[i],g.names[i]) for i,s in enumerate(g.segments)))
+                db.execute("CREATE TABLE cached_turns(kind,node,arrival,departure)")
+                db.executemany("INSERT INTO cached_turns VALUES(?,?,?,?)",((kind,n,a,b) for kind,table in enumerate((g.no,g.only)) for (n,a),bs in table.items() for b in (bs or {0})))
+        os.replace(tmp,dest)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def load(path,routing=False,cache=None):
+    if not cache: return import_map(path,routing)
+    cache=Path(cache).expanduser().resolve()
+    if cache==Path(path).resolve(): raise ValueError("cache must differ from source")
+    key=cache_key(path,routing)
+    if cache.exists():
+        data=load_cache(cache,key,routing)
+        if data is not None:
+            print(f"Cache hit: {len(data.features):,} features"+(f", {len(data.graph.segments):,} road segments" if data.graph else ""),flush=True)
+            return data
+        print("Map cache stale; rebuilding...",flush=True)
+    data=import_map(path,routing)
+    if cache_key(path,routing)!=key:
+        raise ValueError("OSM file changed during import")
+    print("Saving map and routing cache...",flush=True)
+    save_cache(cache,key,data)
+    print("Cache saved",flush=True)
     return data
 
 
@@ -205,8 +293,8 @@ def demo(routing=False):
     if data.graph:
         nodes={(i+4)*9+j+4:(cx+i*650,cy+j*550) for i in range(-4,5) for j in range(-4,5)}
         for i in range(9):
-            data.graph.add_way([i*9+j for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential"})
-            data.graph.add_way([j*9+i for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential"})
+            data.graph.add_way([i*9+j for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential","name":f"Demo Street {i+1}"},i+1)
+            data.graph.add_way([j*9+i for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential","name":f"Demo Avenue {i+1}"},i+10)
         data.graph.finish()
     data.db.commit()
     return data
@@ -516,7 +604,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.10 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.11 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -665,6 +753,15 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"DIRECTIONS "):
+                _,rid=line.decode("ascii").split()
+                route=self.get_route(rid)
+                if route is None: raise ValueError("no route")
+                self.wfile.write(f"STEPS {len(route.steps)}\n".encode("ascii"))
+                for text,metres,seconds in route.steps:
+                    text=" ".join(text.split()).encode("ascii","replace")[:160]
+                    self.wfile.write(f"{round(metres)} {round(seconds)} ".encode("ascii")+text+b"\n")
+                return
             if line.startswith(b"ROUTE "):
                 self.plan_route(line.decode("ascii").split())
                 return
@@ -735,6 +832,7 @@ def main():
     p.add_argument("file",nargs="?",help="node-first .osm XML or regional .osm.pbf (requires osmium CLI)")
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
     p.add_argument("--routing",action="store_true",help="Build offline experimental car routing graph")
+    p.add_argument("--cache",help="SQLite map and graph cache (optional; invalidated by source changes)")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--nominatim-url",help="Explicitly enable a Nominatim search endpoint (see README policy)")
@@ -745,12 +843,12 @@ def main():
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
-    data=demo(args.routing) if args.demo else load(args.file,args.routing)
+    data=demo(args.routing) if args.demo else load(args.file,args.routing,args.cache)
     with Server((args.bind,args.port),Handler) as server:
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.10 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.11 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-# RetroMap 0.10 (experimental offline A* routing)
+# RetroMap 0.11 (offline A* routing, turn rules, directions and caching)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -8,7 +8,7 @@ are server-side.
 
 ## Quick start (synthetic map)
 
-Version 0.10 adds optional local car routing using the same OSM extract.
+Version 0.11 extends local car routing with turn rules, directions and persistent map/graph caching.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -37,7 +37,7 @@ horizontal street labels; R reloads; Q/Escape quits.
 
 Start the server with the additional flag:
 
-    python3 mapserver.py gta.osm.pbf --routing --bind 0.0.0.0
+    python3 mapserver.py gta.osm.pbf --routing --cache gta.retromap.sqlite --bind 0.0.0.0
 
 Or test with the synthetic grid:
 
@@ -52,14 +52,37 @@ addresses. If you omit --routing, the map and search work as before.
 In the X11 client:
 
 1. Find or pan to your starting point (map centre), then press O.
-2. Find or pan to the destination, then press D (fastest) or S (shortest).
-3. The client fits the route, shows estimated distance and duration, and
+2. Right-click the destination to set an explicit endpoint (and look up its
+   address if Nominatim is configured). Search selection also sets the
+   destination; otherwise the current centre is used. M clears the explicit
+   destination/marker. The endpoint is retained when the route overview fits.
+3. Press D (fastest) or S (shortest), or V to compute both and compare totals
+   in the footer (fastest is displayed; D/S choose and calculate again).
+4. The client fits the route, shows estimated distance and duration, and
    draws it in purple. Pan/zoom/filter normally. C clears the route.
+5. Press G to retrieve directions. Use [ and ] to browse the instructions
+   in the footer; all retrieved instructions are also printed to stdout.
+   Up to 256 entries are displayed by the X11/headless client.
 
 Route calculations use the existing cancellable worker. A new map/search
 request supersedes a calculation in progress. O records the current centre;
 search can take you to either endpoint without losing the recorded origin.
-For an Apple II route-enabled build see apple2/README.md.
+For an Apple II route-enabled build see apple2/README.md. It gets the same
+server-side turn rules and a wider monochrome route, but directions and
+comparison controls are X11-only to preserve memory.
+
+### Persistent map cache
+
+The optional --cache argument saves the cartographic features, routing
+vertices/edges, turn rules and both spatial R-tree indexes in a local
+SQLite database. The first import creates it after parsing the extract.
+Later starts load the saved structures instead of re-reading the PBF
+or rebuilding the indexes. The cache is invalidated by source path, file
+size, modification time, routing flag or schema version. It is written
+using a temporary sibling file and atomic replacement. Use a dedicated
+path with sufficient disk space (the cache can be substantially larger
+than the compressed PBF). If the cache becomes corrupt, delete it and
+restart. Import/restore timings for the real GTA extract are unmeasured.
 
 Headless test (demo coordinates):
 
@@ -70,11 +93,17 @@ The result is ROUTED id metres seconds latitude_e6 longitude_e6 span_metres.
 Use the returned centre/width (convert coordinates from microdegrees) and
 ID with --route-id ID to inspect the map data. The server holds the last 16
 routes in memory; IDs are lost on restart and expire as newer routes arrive.
+Use ./mapdump --directions ID for the textual itinerary.
 
 ### Routing protocol
 
     ROUTE fastest|shortest lat1_e6 lon1_e6 lat2_e6 lon2_e6
     ROUTED id distance_m duration_s centre_lat_e6 centre_lon_e6 span_m
+
+    DIRECTIONS id
+    STEPS count
+    metres seconds instruction text
+    ...
 
 All coordinates and result fields are signed decimal integers (route ID,
 distance, duration and span are nonnegative). ERR replies use the normal
@@ -99,14 +128,20 @@ partial-edge travel respecting its direction. Motorways, roundabouts,
 oneway=-1 and basic motor vehicle access tags are handled. Private and
 destination-only roads, parking aisles and driveways are excluded.
 
+Supported OSM node-via no_* and only_* restriction relations preserve the
+incoming directed segment at restricted junctions. Motor vehicle exceptions
+and motorcar-specific restriction values are considered. Turn instructions
+are based on road names/refs and segment heading changes (not roundabout
+exit counting, lane advice or spoken guidance).
+
 This is an experimental regional route planner, not navigation-quality.
-It does not evaluate OSM restriction relations (turns), barriers, timed
-access, conditional speed limits, traffic, signals, toll preferences,
-ferries, road closures, or vehicle-specific restrictions. ETA is free-flow
+Via-way and conditional restrictions, barriers, timed access, conditional
+speed limits, traffic, signals, toll preferences, ferries, road closures,
+and vehicle-specific restrictions are not fully evaluated. ETA is free-flow
 only. Snapping to the single nearest segment can choose the wrong carriageway
 or a disconnected road. Near the extract boundary routes may be missing
 or suboptimal. The Python graph retains every road vertex and an R-tree
-of segments in memory; performance on the GTA/Ontario data is unmeasured.
+of segments in memory; performance of the new restrictions/cache on the GTA/Ontario data is unmeasured.
 The next optimization is to collapse degree-two road nodes into weighted
 edges while retaining their geometry.
 

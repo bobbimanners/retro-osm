@@ -1,7 +1,7 @@
 MOS_CC = mos-apple2-clang
 HOSTCC = cc
 CFLAGS = -Oz -flto -Wall -Wextra
-A2_ROUTING ?= 0
+A2_ROUTING ?= 1
 ifeq ($(A2_ROUTING),1)
 CFLAGS += -DA2_ROUTING
 endif

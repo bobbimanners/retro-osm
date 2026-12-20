@@ -249,7 +249,7 @@ class TestMap(unittest.TestCase):
                         self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.10",seen[0][2])
+                self.assertIn("RetroMap/0.11",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
                     sock.sendall(b"A2FIND Missing\n")

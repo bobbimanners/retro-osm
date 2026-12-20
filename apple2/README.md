@@ -36,7 +36,7 @@ The //gs SHR backend is a future extension.
 5. Copy the executable to a ProDOS volume as a SYS ($FF) file and
    launch it as a system program.
 
-Start the version 0.10 server on your modern machine first:
+Start the version 0.11 server on your modern machine first:
 
     python3 mapserver.py --demo --bind 0.0.0.0
 
@@ -62,7 +62,9 @@ low/high memory space. If so, use the default build while we optimize it.
 Start the server with --routing. Use O to record the current map centre,
 F or pan to find the destination, D for fastest or S for shortest route.
 A result screen shows distance (metres) and estimated time (seconds).
-Press a key to see the route as a thicker line, then C to clear. ESC
+Press a key to see the route as a seven-dot-wide brush with a three-row
+vertical footprint, then C to clear. Node-via turn restrictions are computed
+by the server; comparative totals and step instructions remain X11-only. ESC
 cancels the network request. See ../README.md for important routing limits.
 
 ## Keys

@@ -51,10 +51,9 @@ static void line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
             gfx_pixel((uint16_t)x,(uint8_t)y,1);
 #ifdef A2_ROUTING
             if(style==11) {
-                if(x>0) gfx_pixel((uint16_t)(x-1),(uint8_t)y,1);
-                if(x>1) gfx_pixel((uint16_t)(x-2),(uint8_t)y,1);
-                gfx_pixel((uint16_t)(x+1),(uint8_t)y,1);
-                gfx_pixel((uint16_t)(x+2),(uint8_t)y,1);
+                uint8_t i;
+                for(i=0;i<7;i++) gfx_pixel((uint16_t)(x+i-3),(uint8_t)y,1);
+                if(y>0) gfx_pixel((uint16_t)x,(uint8_t)(y-1),1);
                 if(y+1<MAP_H) gfx_pixel((uint16_t)x,(uint8_t)(y+1),1);
             }
 #endif

@@ -3,4 +3,5 @@
 ./mapserver.py gta-map.osm.pbf --bind 0.0.0.0 --port 8765 \
     --nominatim-url https://nominatim.openstreetmap.org/search \
     --nominatim-countries ca \
-    --routing
+    --routing \
+    --cache gta.retromap.sqlite

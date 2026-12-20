@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+import tempfile
 from pathlib import Path
 
 import mapserver as m
@@ -58,6 +59,52 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(len(data.graph.segments),1)
         self.assertNotIn(1,data.graph.points)
 
+    def test_turn_restrictions(self):
+        nodes={1:(-100,0),2:(0,0),3:(0,100),4:(100,0),5:(100,100)}
+        g=RoadGraph()
+        for way,refs,name in [(10,[1,2],"From"),(20,[2,3],"Left"),(30,[2,4],"Straight"),(40,[4,5,3],"Detour")]:
+            g.add_way(refs,nodes,{"highway":"residential","oneway":"yes","name":name},way)
+        members=[("way",10,"from"),("node",2,"via"),("way",20,"to")]
+        g.add_restriction({"type":"restriction","restriction":"no_left_turn"},members)
+        self.assertEqual(g.finish(),1)
+        # Start on the incoming segment, end on the outgoing segment.
+        r=g.route((-50,0),nodes[3],"shortest")
+        self.assertIn(nodes[5],r.points)
+        self.assertNotIn("Left",[step[0] for step in r.steps])
+        self.assertAlmostEqual(r.distance,350,places=3)
+        self.assertIn("Detour"," ".join(step[0] for step in r.steps))
+        # only_straight_on also forbids taking the left edge partway.
+        g.no.clear();g.only.clear()
+        g.add_restriction({"type":"restriction","restriction":"only_straight_on"},[("way",10,"from"),("node",2,"via"),("way",30,"to")])
+        g.finish()
+        with self.assertRaisesRegex(ValueError,"no connected"):
+            g.route((-50,0),(0,50))
+        self.assertAlmostEqual(g.route((-50,0),(50,0)).distance,100,places=3)
+
+    def test_cache(self):
+        osm=b"""<osm><node id="1" lat="0" lon="0"/><node id="2" lat="0" lon="0.001"/>
+        <node id="3" lat="0.001" lon="0.001"/><node id="4" lat="0" lon="0.002"/>
+        <way id="10"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="oneway" v="yes"/></way>
+        <way id="20"><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="name" v="Left Road"/></way>
+        <way id="30"><nd ref="2"/><nd ref="4"/><tag k="highway" v="residential"/></way>
+        <relation id="40"><member type="way" ref="10" role="from"/><member type="node" ref="2" role="via"/><member type="way" ref="20" role="to"/>
+        <tag k="type" v="restriction"/><tag k="restriction" v="no_left_turn"/></relation></osm>"""
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"test.osm";cache=Path(d)/"cache.sqlite"
+            path.write_bytes(osm)
+            a=m.load(str(path),True,cache)
+            b=m.load(str(path),True,cache)
+            self.assertEqual(a.features,b.features)
+            self.assertEqual(a.graph.no,b.graph.no)
+            self.assertEqual(a.graph.edges,b.graph.edges)
+            self.assertEqual(a.graph.route(m.project(0,0),m.project(0,.002)),b.graph.route(m.project(0,0),m.project(0,.002)))
+            self.assertEqual(list(a.query(-1,-1,100,100)),list(b.query(-1,-1,100,100)))
+            b.db.close()
+            path.write_bytes(osm+b" ")
+            c=m.load(str(path),False,cache)
+            self.assertIsNone(c.graph)
+            self.assertEqual(c.features,a.features)
+
     def test_protocol(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
@@ -76,6 +123,10 @@ class TestRouting(unittest.TestCase):
             a,b=req("ROUTE fastest 43750000 -79580000 43760000 -79565000")
             self.assertTrue(a.startswith(b"ROUTED "),a)
             rid,dist,secs,lat,lon,span=map(int,a.split()[1:])
+            head,body=req(f"DIRECTIONS {rid}")
+            self.assertTrue(head.startswith(b"STEPS "),head)
+            self.assertIn(b"Arrive at destination",body)
+            self.assertIn("Arrive at destination",subprocess.check_output(["./mapdump","-p",str(port),"--directions",str(rid)],text=True))
             self.assertGreater(dist,1000)
             self.assertGreater(secs,0)
             a,b=req(f"MAP {lat/1e6} {lon/1e6} {span} 800 578 X11F {rid}")
