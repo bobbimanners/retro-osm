@@ -1,4 +1,4 @@
-# RetroMap 0.14 (disk-backed map geometry)
+# RetroMap 0.15 (packed routing graph)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,7 +23,7 @@ Components:
 
 ## Quick start (synthetic map)
 
-Version 0.14 reduces cached-server RAM use while retaining the water multipolygon shorelines, mouse recentring and offline routing from 0.12.
+Version 0.15 packs the routing graph into numeric arrays and skips non-junction road vertices during A* search, retaining 0.14 disk-backed geometry.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -96,11 +96,13 @@ or rebuilding the indexes. Version 0.14 queries the cached geometry
 and R-tree directly from disk, decoding only visible features that
 pass zoom-level filtering. Both the main and shoreline caches use
 SQLite page caches of approximately 32 MiB each. The routing graph
-remains in RAM for fast A* searches. The initial import still requires
-temporary RAM for all parsed nodes and geometry; after saving the
-cache, geometry is released. Without --cache, geometry remains in RAM.
-Existing 0.11/0.12 base caches work unchanged; no base re-import is
-necessary. The cache is invalidated by source path, file size, modification time, routing flag or schema version. It is written
+remains in RAM as packed arrays. The temporary OSM-ID lookup is released
+after graph loading. The initial import still requires temporary RAM for
+all parsed nodes, geometry and the mutable import graph; after saving the
+cache, the importer graph and geometry are released. Without --cache,
+geometry remains in RAM. Existing 0.11/0.12/0.14 base and shoreline
+caches work unchanged; no base re-import is necessary (0.11 may need
+its shoreline sidecar). The cache is invalidated by source path, file size, modification time, routing flag or schema version. It is written
 using a temporary sibling file and atomic replacement. Use a dedicated
 path with sufficient disk space (the cache can be substantially larger
 than the compressed PBF). If the cache becomes corrupt, delete it and
@@ -139,7 +141,17 @@ features. Route IDs are not authentication tokens; use a trusted LAN.
 
 ### Algorithm and limitations
 
-A* uses directed edges between successive original OSM road node IDs.
+A* uses directed edges between successive original OSM road nodes.
+Version 0.15 stores vertices, segment attributes and signed incidences in
+packed arrays, with dense 32-bit vertex indices and compressed sparse
+row (CSR) adjacency. It contracts chains on the fly: at a physical
+degree-two node with no routing decision, it accumulates the distance and
+time to the next junction instead of adding another A* heap entry.
+Restricted junctions, their first neighbors (where U-turns may be needed),
+and endpoints of the snapped start/end segments are retained. Each
+original segment remains available for snapping, geometry, and directions.
+The server reports the number of permanent search vertices and the number
+of A* states visited per route. No new cache schema or sidecar is required.
 Distinct nodes at grade-separated crossings remain distinct even if their
 coordinates coincide. Each edge has a ground distance and estimated time
 using a posted numeric maxspeed (including mph where specified) or road
@@ -163,10 +175,11 @@ speed limits, traffic, signals, toll preferences, ferries, road closures,
 and vehicle-specific restrictions are not fully evaluated. ETA is free-flow
 only. Snapping to the single nearest segment can choose the wrong carriageway
 or a disconnected road. Near the extract boundary routes may be missing
-or suboptimal. The Python graph retains every road vertex and an R-tree
-of segments in memory; performance of the new restrictions/cache on the GTA/Ontario data is unmeasured.
-The next optimization is to collapse degree-two road nodes into weighted
-edges while retaining their geometry.
+or suboptimal. Packed arrays retain every original road vertex and
+segment, while the R-tree is queried from disk when using --cache.
+On-the-fly contraction still reads the individual segments along a chain
+to accumulate costs; equal-cost routes may choose a different valid path.
+Real-world routing throughput and RAM savings depend on road topology.
 
 ### Client-side feature filtering
 

@@ -1,4 +1,5 @@
 import io
+import random
 import socket
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 import mapserver as m
-from routing import RoadGraph
+from routing import RoadGraph, PackedRoadGraph
 
 class TestRouting(unittest.TestCase):
     def test_directions_and_partial_edges(self):
@@ -81,6 +82,93 @@ class TestRouting(unittest.TestCase):
             g.route((-50,0),(0,50))
         self.assertAlmostEqual(g.route((-50,0),(50,0)).distance,100,places=3)
 
+    def compare_routes(self,g,p,start,end,mode):
+        try:
+            r=g.route(start,end,mode)
+        except ValueError as err:
+            with self.assertRaisesRegex(ValueError,str(err)):
+                p.route(start,end,mode)
+            return None
+        q=p.route(start,end,mode)
+        metric="seconds" if mode=="fastest" else "distance"
+        self.assertAlmostEqual(getattr(r,metric),getattr(q,metric),places=6)
+        # Equal-cost paths can differ in a tie; verify their endpoint and
+        # complete directions totals independently.
+        self.assertEqual(r.points[0],q.points[0])
+        self.assertEqual(r.points[-1],q.points[-1])
+        self.assertAlmostEqual(sum(s[1] for s in q.steps),q.distance,places=6)
+        self.assertAlmostEqual(sum(s[2] for s in q.steps),q.seconds,places=6)
+        return r,q
+
+    def test_packed_long_chain(self):
+        g=RoadGraph()
+        nodes={i:(i*10,(i%3)*3) for i in range(1001)}
+        g.add_way(list(nodes)[:501],nodes,{"highway":"primary","name":"Long Road","maxspeed":"80"},1)
+        g.add_way(list(nodes)[500:],nodes,{"highway":"primary","name":"Other Road","maxspeed":"40"},2)
+        g.finish()
+        p=PackedRoadGraph.from_graph(g)
+        self.assertEqual(p.keep.count(1),2)
+        for start,end in (((15,2),(9985,2)),((9985,2),(15,2))):
+            for mode in ("fastest","shortest"):
+                r,q=self.compare_routes(g,p,start,end,mode)
+                self.assertEqual(r.points,q.points)
+                self.assertEqual([x[0] for x in r.steps],[x[0] for x in q.steps])
+                self.assertLess(p.last_visited,10)
+                self.assertGreater(g.last_visited,900)
+        with self.assertRaisesRegex(ValueError,"cancelled"):
+            p.route((15,2),(9985,2),cancelled=lambda:True)
+
+    def test_packed_cycles_and_oneway(self):
+        g=RoadGraph()
+        nodes={1:(0,0),2:(100,0),3:(100,100),4:(0,100)}
+        g.add_way([1,2,3,4,1],nodes,{"highway":"residential","oneway":"yes"},1)
+        g.finish()
+        p=PackedRoadGraph.from_graph(g)
+        self.assertEqual(p.keep.count(1),0)
+        for start,end in (((20,0),(80,0)),((80,0),(20,0)),((50,0),(50,100))):
+            for mode in ("fastest","shortest"):
+                r,q=self.compare_routes(g,p,start,end,mode)
+                self.assertEqual(r.points,q.points)
+        # Broken directional chain: no illegal traversal across it.
+        g=RoadGraph()
+        g.add_way([1,2],nodes,{"highway":"primary","oneway":"yes"},1)
+        g.add_way([3,2],nodes,{"highway":"primary","oneway":"yes"},2)
+        g.finish()
+        self.compare_routes(g,PackedRoadGraph.from_graph(g),nodes[1],nodes[3],"shortest")
+
+    def test_packed_restricted_uturn(self):
+        g=RoadGraph()
+        nodes={1:(-100,0),2:(0,0),3:(100,0),4:(0,100),5:(0,200),6:(0,300)}
+        for way,refs in ((1,[1,2]),(2,[2,3]),(3,[2,4,5,6])):
+            g.add_way(refs,nodes,{"highway":"residential","name":str(way)},way)
+        g.add_restriction({"type":"restriction","restriction":"no_straight_on"},
+                          [("way",1,"from"),("node",2,"via"),("way",2,"to")])
+        g.finish()
+        p=PackedRoadGraph.from_graph(g)
+        for mode in ("fastest","shortest"):
+            r,q=self.compare_routes(g,p,(-50,0),(50,0),mode)
+            self.assertEqual(r.points,q.points)
+            self.assertIn(nodes[4],q.points)
+            self.assertAlmostEqual(q.distance,300,places=3)
+
+    def test_packed_random_routes(self):
+        rng=random.Random(182)
+        g=RoadGraph()
+        nodes={i*8+j:(i*100,j*100) for i in range(8) for j in range(8)}
+        way=0
+        for u in nodes:
+            for v in (u+8,u+1 if u%8!=7 else -1):
+                if v not in nodes or rng.random()<.2: continue
+                way+=1
+                g.add_way([u,v],nodes,{"highway":"residential","oneway":rng.choice(("yes","no","-1")),
+                                       "maxspeed":rng.choice(("20","40","60"))},way)
+        g.finish()
+        p=PackedRoadGraph.from_graph(g)
+        for _ in range(100):
+            a,b=rng.sample(list(nodes.values()),2)
+            for mode in ("fastest","shortest"):
+                self.compare_routes(g,p,a,b,mode)
+
     def test_cache(self):
         osm=b"""<osm><node id="1" lat="0" lon="0"/><node id="2" lat="0" lon="0.001"/>
         <node id="3" lat="0.001" lon="0.001"/><node id="4" lat="0" lon="0.002"/>
@@ -96,7 +184,8 @@ class TestRouting(unittest.TestCase):
             b=m.load(str(path),True,cache)
             self.assertEqual(list(a.features),list(b.features))
             self.assertEqual(a.graph.no,b.graph.no)
-            self.assertEqual(a.graph.edges,b.graph.edges)
+            self.assertEqual(a.graph.offsets,b.graph.offsets)
+            self.assertEqual(a.graph.incidence,b.graph.incidence)
             self.assertEqual(a.graph.route(m.project(0,0),m.project(0,.002)),b.graph.route(m.project(0,0),m.project(0,.002)))
             self.assertEqual(list(a.query(-1,-1,100,100)),list(b.query(-1,-1,100,100)))
             b.db.close()

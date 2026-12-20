@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""RetroMap v0.14: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.15: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
 from itertools import chain
-from routing import RoadGraph, unit
+from routing import RoadGraph, PackedRoadGraph
 import a2font
 import hashlib
 import json
@@ -416,16 +416,8 @@ def load_cache(path,key,routing):
         data.features=CachedFeatures(db)
         print(f"Using {len(data.features):,} disk-backed map features",flush=True)
         if data.graph:
-            g=data.graph
-            print("Restoring cached routing graph...",flush=True)
-            for n,x,y in db.execute("SELECT id,x,y FROM cached_nodes"):
-                g.points[n]=(x,y); g.xyz[n]=unit((x,y)); g.edges[n]=[]
-            for u,v,d,f,b,w,name in db.execute("SELECT u,v,d,f,b,way,name FROM cached_segments ORDER BY id"):
-                g.add_segment(u,v,d,f,b,w,name,index=False)
-            for kind,n,a,b in db.execute("SELECT kind,node,arrival,departure FROM cached_turns"):
-                allowed=(g.only if kind else g.no).setdefault((n,a),set())
-                if b: allowed.add(b)
-                g.restricted.add(n)
+            print("Restoring cached routing graph into packed arrays...",flush=True)
+            data.graph=PackedRoadGraph.from_cache(db)
         return data
     except Exception:
         db.close(); raise
@@ -481,6 +473,7 @@ def load(path,routing=False,cache=None):
     if not cache:
         water=load_water(path)
         data=import_map(path,routing)
+        if data.graph: data.graph=PackedRoadGraph.from_graph(data.graph)
         data.water=water
         return data
     cache=Path(cache).expanduser().resolve()
@@ -502,8 +495,12 @@ def load(path,routing=False,cache=None):
         raise ValueError("OSM file changed during import")
     print("Saving map and routing cache...",flush=True)
     save_cache(cache,key,data)
+    # Drop the import graph before reopening the cache, rather than holding
+    # both the object graph and the packed graph at once.
+    data.graph=None
     use_disk_geometry(data,cache)
     print("Cache saved; using disk-backed map features",flush=True)
+    if routing: data.graph=PackedRoadGraph.from_cache(data.db)
     data.water=water
     return data
 
@@ -531,6 +528,7 @@ def demo(routing=False):
             data.graph.add_way([i*9+j for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential","name":f"Demo Street {i+1}"},i+1)
             data.graph.add_way([j*9+i for j in range(9)],nodes,{"highway":"primary" if i==4 else "residential","name":f"Demo Avenue {i+1}"},i+10)
         data.graph.finish()
+        data.graph=PackedRoadGraph.from_graph(data.graph)
     data.db.commit()
     return data
 
@@ -866,7 +864,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.14 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.15 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1006,7 +1004,7 @@ class Handler(socketserver.StreamRequestHandler):
         rid=data.next_route; data.next_route+=1
         data.routes[rid]=route
         if len(data.routes)>16: data.routes.popitem(last=False)
-        print(f"Route {rid}: {route.distance/1000:.2f} km, {route.seconds/60:.1f} min ({time.monotonic()-started:.2f}s)",flush=True)
+        print(f"Route {rid}: {route.distance/1000:.2f} km, {route.seconds/60:.1f} min ({time.monotonic()-started:.2f}s, {data.graph.last_visited:,} search states)",flush=True)
         self.wfile.write(("ROUTED %d %d %d %d %d %d\n"%(rid,round(route.distance),round(route.seconds),round(lat*1e6),round(lon*1e6),span)).encode("ascii"))
 
     def handle(self):
@@ -1110,7 +1108,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.14 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.15 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
