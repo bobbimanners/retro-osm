@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.12: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.14: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
@@ -88,6 +88,55 @@ def style(tags):
     return None
 
 
+class CachedFeatures:
+    """Read-only view of the feature table, not a second copy in Python RAM."""
+    columns = "kind,name,shape,area,extent"
+
+    def __init__(self, db):
+        self.db = db
+        # Cache IDs are contiguous, starting at zero; MAX uses the primary key.
+        self.count = db.execute("SELECT COALESCE(MAX(id)+1,0) FROM cached_features").fetchone()[0]
+
+    def __len__(self):
+        return self.count
+
+    @staticmethod
+    def decode(row):
+        kind,name,shape,area,extent = row
+        return kind,name,list(struct.iter_unpack("<dd",shape)),area,extent
+
+    def __iter__(self):
+        return map(self.decode,self.db.execute(
+            "SELECT "+self.columns+" FROM cached_features ORDER BY id"))
+
+    def __getitem__(self, i):
+        if i < 0: i += self.count
+        if not 0 <= i < self.count: raise IndexError(i)
+        row = self.db.execute("SELECT "+self.columns+
+                              " FROM cached_features WHERE id=?",(i,)).fetchone()
+        if row is None: raise IndexError(i)
+        return self.decode(row)
+
+    def query(self, x0, y0, x1, y1, allowed, water_scale):
+        # CROSS JOIN keeps the spatial index on the outside of the join.
+        # Filter before returning geometry blobs to Python.
+        sql = ("SELECT f.kind,f.name,f.shape,f.area,f.extent FROM bounds AS b "
+               "CROSS JOIN cached_features AS f ON f.id=b.id "
+               "WHERE b.maxx>=? AND b.minx<=? AND b.maxy>=? AND b.miny<=?")
+        args = [x0,x1,y0,y1]
+        if allowed is not None:
+            if not allowed: return iter(())
+            sql += " AND f.kind IN ("+",".join("?" for _ in allowed)+")"
+            args.extend(sorted(allowed))
+        if water_scale is not None:
+            scale = water_scale
+            sql += (" AND (f.kind!=? OR (f.area>=? AND f.area>=1.5*f.extent*?))"
+                    " AND (f.kind!=? OR (f.extent>=? AND (f.area>=? OR f.extent>=?)))")
+            args.extend((WATER_AREA,16*scale*scale,scale,
+                         WATER_SHORE,8*scale,16*scale*scale,40*scale))
+        return map(self.decode,self.db.execute(sql,args))
+
+
 class Map:
     def __init__(self, routing=False, db=None, existing=False):
         self.db = db if db is not None else sqlite3.connect(":memory:")
@@ -114,12 +163,15 @@ class Map:
         self.features.append((kind, name, points, area, extent))
         self.db.execute("INSERT INTO bounds VALUES(?,?,?,?,?)", (i,min(xs),max(xs),min(ys),max(ys)))
 
-    def query(self, x0, y0, x1, y1):
-        rows = self.db.execute(
-            "SELECT id FROM bounds WHERE maxx>=? AND minx<=? AND maxy>=? AND miny<=?",
-            (x0,x1,y0,y1))
-        features=(self.features[i] for (i,) in rows)
-        return chain(features,self.water.query(x0,y0,x1,y1)) if self.water is not None else features
+    def query(self, x0, y0, x1, y1, allowed=None, water_scale=None):
+        if isinstance(self.features,CachedFeatures):
+            features=self.features.query(x0,y0,x1,y1,allowed,water_scale)
+        else:
+            rows = self.db.execute(
+                "SELECT id FROM bounds WHERE maxx>=? AND minx<=? AND maxy>=? AND miny<=?",
+                (x0,x1,y0,y1))
+            features=(self.features[i] for (i,) in rows)
+        return chain(features,self.water.query(x0,y0,x1,y1,allowed,water_scale)) if self.water is not None else features
 
 
 def load_xml(stream, data):
@@ -332,16 +384,37 @@ def cache_key(path,routing):
     st=p.stat()
     return json.dumps([CACHE_VERSION,str(p),st.st_size,st.st_mtime_ns,bool(routing)])
 
-def load_cache(path,key,routing):
+def open_cache(path):
     db=sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True)
+    # Bound the SQLite page cache (per connection); let the OS cache disk pages.
+    db.execute("PRAGMA cache_size=-32768")
+    db.execute("PRAGMA mmap_size=0")
+    return db
+
+
+def use_disk_geometry(data,path):
+    db=open_cache(path)
+    try:
+        features=CachedFeatures(db)
+    except Exception:
+        db.close()
+        raise
+    old=data.db
+    data.db=db
+    data.features=features
+    if data.graph: data.graph.db=db
+    old.close()
+
+
+def load_cache(path,key,routing):
+    db=open_cache(path)
     try:
         row=db.execute("SELECT key FROM retromap_cache").fetchone()
         if not row or row[0]!=key:
             db.close(); return None
         data=Map(routing,db,True)
-        print("Restoring cached map features...",flush=True)
-        for kind,name,shape,area,extent in db.execute("SELECT kind,name,shape,area,extent FROM cached_features ORDER BY id"):
-            data.features.append((kind,name,list(struct.iter_unpack("<dd",shape)),area,extent))
+        data.features=CachedFeatures(db)
+        print(f"Using {len(data.features):,} disk-backed map features",flush=True)
         if data.graph:
             g=data.graph
             print("Restoring cached routing graph...",flush=True)
@@ -401,6 +474,7 @@ def load_water(path,cache=None):
     if key!="water-v1:"+cache_key(path,False): raise ValueError("OSM file changed during water import")
     print("Saving water shoreline cache...",flush=True)
     save_cache(sidecar,key,layer)
+    use_disk_geometry(layer,sidecar)
     return layer
 
 def load(path,routing=False,cache=None):
@@ -428,7 +502,8 @@ def load(path,routing=False,cache=None):
         raise ValueError("OSM file changed during import")
     print("Saving map and routing cache...",flush=True)
     save_cache(cache,key,data)
-    print("Cache saved",flush=True)
+    use_disk_geometry(data,cache)
+    print("Cache saved; using disk-backed map features",flush=True)
     data.water=water
     return data
 
@@ -578,6 +653,28 @@ def merge_major_roads(groups):
 
 
 def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None):
+    # SQL may scan many bounding boxes before returning a matching row.
+    # Keep cancellation responsive even when most features are filtered out.
+    if not cancelled:
+        return _compile_map(data,lat,lon,span,w,h,profile,cancelled,route)
+    dbs=[layer.db for layer in (data,data.water)
+         if layer is not None and isinstance(layer.features,CachedFeatures)]
+    interrupted=False
+    def progress():
+        nonlocal interrupted
+        interrupted=bool(cancelled())
+        return int(interrupted)
+    try:
+        for db in dbs: db.set_progress_handler(progress,10000)
+        return _compile_map(data,lat,lon,span,w,h,profile,cancelled,route)
+    except sqlite3.OperationalError:
+        if interrupted: return None
+        raise
+    finally:
+        for db in dbs: db.set_progress_handler(None,0)
+
+
+def _compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None):
     cx,cy = project(lat,lon)
     # span is horizontal ground metres at latitude of map center.
     scale = span / math.cos(math.radians(lat)) / w
@@ -606,7 +703,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None)
         if kind in WATER_KINDS: return WATER
         return LOCAL if not extended and kind in (SERVICE,PARKING) else kind
     groups = []
-    for index,(kind,name,geometry,area,extent) in enumerate(data.query(x0,y0,x1,y1)):
+    for index,(kind,name,geometry,area,extent) in enumerate(data.query(x0,y0,x1,y1,allowed,scale if mpp>=8 else None)):
         if cancelled and index%128==0 and cancelled():
             return None
         if kind not in allowed:
@@ -769,7 +866,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.12 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.14 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1013,7 +1110,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.12 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.14 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

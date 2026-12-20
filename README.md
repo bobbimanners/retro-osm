@@ -1,4 +1,4 @@
-# RetroMap 0.12 (major lake shorelines and mouse recentring)
+# RetroMap 0.14 (disk-backed map geometry)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,7 +23,7 @@ Components:
 
 ## Quick start (synthetic map)
 
-Version 0.12 adds water multipolygon shorelines and mouse recentring, retaining the offline routing features and persistent cache from 0.11.
+Version 0.14 reduces cached-server RAM use while retaining the water multipolygon shorelines, mouse recentring and offline routing from 0.12.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -91,9 +91,16 @@ comparison controls are X11-only to preserve memory.
 The optional --cache argument saves the cartographic features, routing
 vertices/edges, turn rules and both spatial R-tree indexes in a local
 SQLite database. The first import creates it after parsing the extract.
-Later starts load the saved structures instead of re-reading the PBF
-or rebuilding the indexes. The cache is invalidated by source path, file
-size, modification time, routing flag or schema version. It is written
+Later starts use the saved structures instead of re-reading the PBF
+or rebuilding the indexes. Version 0.14 queries the cached geometry
+and R-tree directly from disk, decoding only visible features that
+pass zoom-level filtering. Both the main and shoreline caches use
+SQLite page caches of approximately 32 MiB each. The routing graph
+remains in RAM for fast A* searches. The initial import still requires
+temporary RAM for all parsed nodes and geometry; after saving the
+cache, geometry is released. Without --cache, geometry remains in RAM.
+Existing 0.11/0.12 base caches work unchanged; no base re-import is
+necessary. The cache is invalidated by source path, file size, modification time, routing flag or schema version. It is written
 using a temporary sibling file and atomic replacement. Use a dedicated
 path with sufficient disk space (the cache can be substantially larger
 than the compressed PBF). If the cache becomes corrupt, delete it and
@@ -227,7 +234,7 @@ The importer stores the nodes temporarily, resolves way coordinates, filters
 by tag, and builds an in-memory SQLite R-tree of feature bounding boxes.
 The node table is discarded after import. Subsequent requests don't scan the
 PBF. Import progress is displayed every few seconds. Startup time and peak RAM depend on extract size; the full Ontario file
-is not the recommended v0.6 input. There is no persistent index yet.
+can require substantial temporary RAM. Use --cache for disk-backed geometry on later starts.
 
 For remote access on a trusted LAN, bind the server to a LAN IP or all
 interfaces and specify that IP on the client:

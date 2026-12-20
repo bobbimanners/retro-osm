@@ -1,4 +1,6 @@
 """Experimental offline car routing; independent of cartographic decluttering."""
+from array import array
+import sys
 import heapq
 import math
 import sqlite3
@@ -54,7 +56,7 @@ class RoadGraph:
         self.edges={}
         self.segments=[]
         self.names=[]
-        self.ways=[]
+        self.ways=array("q")
         self.pending=[]
         self.no={}
         self.only={}
@@ -92,7 +94,7 @@ class RoadGraph:
     def add_segment(self,u,v,d,vf,vb,way,name,index=True):
         i=len(self.segments)
         self.segments.append((u,v,d,vf,vb))
-        self.names.append(name); self.ways.append(way)
+        self.names.append(sys.intern(name)); self.ways.append(way)
         a,c=self.points[u],self.points[v]
         if index:
             self.db.execute("INSERT INTO segments VALUES(?,?,?,?,?)",(i,min(a[0],c[0]),max(a[0],c[0]),min(a[1],c[1]),max(a[1],c[1])))

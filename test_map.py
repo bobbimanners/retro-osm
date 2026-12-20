@@ -225,9 +225,39 @@ class TestMap(unittest.TestCase):
                 loaded=m.load(path,True,cache)
                 self.assertEqual(len(loaded.water.features),3)
                 self.assertEqual(len(list(loaded.query(-1e6,-1e6,1e6,1e6))),3)
+                self.assertEqual(m.compile_map(loaded,0,1,1000000,1000,600,"X11F"),
+                                 m.compile_map(data,0,1,1000000,1000,600,"X11F"))
                 loaded.db.close();loaded.water.db.close()
             self.assertEqual(os.stat(cache).st_mtime_ns,old_stat.st_mtime_ns)
             self.assertTrue(os.path.isfile(cache+".water.sqlite"))
+
+    def test_disk_geometry_equivalence(self):
+        data=m.Map()
+        for i,k in enumerate(sorted(m.PRIORITY)):
+            data.add(k,"Feature "+str(k),[(-3000,i*100),(3000,i*100)])
+        for size in (20,200,10000):
+            data.add(m.WATER_AREA,"Lake",[(0,0),(size,0),(size,size),(0,size),(0,0)])
+            data.add(m.WATER_SHORE,"Shore",[(0,0),(size,size)],(size*size,size))
+        data.add(m.MOTORWAY,"Offscreen",[(1e7,1e7),(1e7+100,1e7+100)])
+        data.db.commit()
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"cache.sqlite")
+            m.save_cache(path,"test",data)
+            disk=m.load_cache(path,"test",False)
+            try:
+                self.assertIsInstance(disk.features,m.CachedFeatures)
+                self.assertEqual(list(data.features),list(disk.features))
+                self.assertEqual(data.features[-1],disk.features[-1])
+                self.assertEqual(list(data.query(-5000,-5000,5000,5000)),
+                                 list(disk.query(-5000,-5000,5000,5000)))
+                for profile,w,h in (("X11F",800,578),("DHGRR",560,184)):
+                    for span in (500,6000,30000,150000,1000000):
+                        self.assertEqual(m.compile_map(data,0,0,span,w,h,profile),
+                                         m.compile_map(disk,0,0,span,w,h,profile),
+                                         (profile,span))
+            finally:
+                disk.db.close()
+        data.db.close()
 
     def test_shore_join_by_id(self):
         self.assertEqual(list(m.stitch_shores([[2,3],[2,1],[4,3],[1,4]])),[[2,3,4,1,2]])
@@ -309,7 +339,7 @@ class TestMap(unittest.TestCase):
                         self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.12",seen[0][2])
+                self.assertIn("RetroMap/0.14",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
                     sock.sendall(b"A2FIND Missing\n")

@@ -94,7 +94,7 @@ class TestRouting(unittest.TestCase):
             path.write_bytes(osm)
             a=m.load(str(path),True,cache)
             b=m.load(str(path),True,cache)
-            self.assertEqual(a.features,b.features)
+            self.assertEqual(list(a.features),list(b.features))
             self.assertEqual(a.graph.no,b.graph.no)
             self.assertEqual(a.graph.edges,b.graph.edges)
             self.assertEqual(a.graph.route(m.project(0,0),m.project(0,.002)),b.graph.route(m.project(0,0),m.project(0,.002)))
@@ -103,7 +103,7 @@ class TestRouting(unittest.TestCase):
             path.write_bytes(osm+b" ")
             c=m.load(str(path),False,cache)
             self.assertIsNone(c.graph)
-            self.assertEqual(c.features,a.features)
+            self.assertEqual(list(c.features),list(a.features))
 
     def test_protocol(self):
         with socket.socket() as s:
