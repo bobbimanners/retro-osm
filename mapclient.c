@@ -10,6 +10,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #ifndef HEADLESS
@@ -49,6 +50,8 @@ static int result_count;
 static unsigned int visible=ALL_STYLES;
 static int labels_on=1;
 static int uppercase_labels=0;
+static int aircraft_on=0;
+static int air_poll=5,air_predict=1;
 static unsigned long shown_lines,shown_vertices,shown_labels;
 static unsigned long class_lines[12],class_vertices[12];
 static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking","route"};
@@ -65,7 +68,7 @@ struct view {
     long route_id;
     double marker_lat,marker_lon;
 };
-enum { JOB_MAP=1, JOB_FIND, JOB_REVERSE, JOB_ROUTE, JOB_DIRECTIONS };
+enum { JOB_MAP=1, JOB_FIND, JOB_REVERSE, JOB_ROUTE, JOB_DIRECTIONS, JOB_AIR };
 struct job {
     struct view view;
     unsigned long serial;
@@ -373,6 +376,101 @@ static int reverse_place(double a,double b,char *address,size_t size)
     return 1;
 }
 
+#define AIRMAX 512
+#define AIR_UNKNOWN_ALT (-99999)
+#define AIR_PREDICT_LIMIT 60
+#define AIR_BOUND 1000000000L
+struct aircraft {
+    long x,y,vx,vy; /* reported pixels, velocity in millipixels/sec */
+    int track,alt,speed,ground,pos_age;
+    char label[9];
+};
+struct air_reply {
+    int count,age;
+    char status[96];
+    struct aircraft planes[AIRMAX];
+};
+static int get_aircraft(double a,double b,double span_m,int w,int h,struct air_reply *r)
+{
+    int fd,i;
+    char cmd[160],line[256];
+    r->count=0; r->age=-1; r->status[0]=0;
+    fd=connect_server(10);
+    if(fd<0) return 0;
+    snprintf(cmd,sizeof cmd,"AIR2 %.8f %.8f %.2f %d %d\n",a,b,span_m,w,h);
+    if(!send_all(fd,cmd,strlen(cmd)) || !read_line(fd,line,sizeof line)) {
+        fail("Aircraft server did not reply"); goto bad;
+    }
+    if(sscanf(line,"AIR2 %d %d %95[^\n]",&r->count,&r->age,r->status)!=3 ||
+       r->count<0 || r->count>AIRMAX || r->age< -1 || r->age>86400 ||
+       (r->age<0 && r->count)) {
+        fail(line); goto bad;
+    }
+    for(i=0;i<r->count;i++) {
+        struct aircraft *p=&r->planes[i];
+        int used=0;
+        if(!read_line(fd,line,sizeof line) ||
+           sscanf(line,"%ld %ld %d %d %d %d %d %ld %ld %8s%n",&p->x,&p->y,&p->track,&p->alt,
+               &p->speed,&p->ground,&p->pos_age,&p->vx,&p->vy,p->label,&used)!=10 || line[used] ||
+           p->x< -AIR_BOUND || p->x>AIR_BOUND || p->y< -AIR_BOUND || p->y>AIR_BOUND ||
+           p->vx< -AIR_BOUND || p->vx>AIR_BOUND || p->vy< -AIR_BOUND || p->vy>AIR_BOUND ||
+           p->pos_age<0 || p->pos_age>60 ||
+           p->track< -1 || p->track>=360 || p->speed< -1 || p->speed>3000 ||
+           (p->alt!=AIR_UNKNOWN_ALT && (p->alt< -10000 || p->alt>100000)) ||
+           (p->ground!=0 && p->ground!=1)) {
+            fail("Invalid aircraft record"); goto bad;
+        }
+    }
+    close_server(fd); return 1;
+bad:
+    r->count=0; r->age=-1;
+    close_server(fd); return 0;
+}
+
+/* Return 0 offscreen, 1 reported, 2 estimated, 3 stale/capped.
+ * Always start at the reported position, not the last drawn frame. */
+static int aircraft_position(const struct aircraft *p,int age,int predict,int w,int h,int *x,int *y)
+{
+    double px=(double)p->x,py=(double)p->y;
+    int dt,mode=1;
+    if(age<0) return 0;
+    age+=p->pos_age;
+    if(predict && !p->ground && p->track>=0 && p->speed>0 && (p->vx || p->vy)) {
+        dt=age>AIR_PREDICT_LIMIT?AIR_PREDICT_LIMIT:age;
+        px+=(double)p->vx*dt/1000.0;
+        py+=(double)p->vy*dt/1000.0;
+        if(dt>0) mode=2;
+    }
+    if(age>AIR_PREDICT_LIMIT) mode=3;
+    /* Check before narrowing (velocity * 60 can exceed a 32-bit long). */
+    if(!(px>=-0.5 && px<w-0.5 && py>=-0.5 && py<h-0.5)) return 0;
+    *x=(int)(px+0.5); *y=(int)(py+0.5);
+    return mode;
+}
+
+static int air_position_selftest(void)
+{
+    struct aircraft p;
+    int x,y;
+    memset(&p,0,sizeof p);
+    p.x=100; p.y=200; p.track=45; p.speed=100;
+    p.vx=2000; p.vy=-1000; p.pos_age=3;
+    if(aircraft_position(&p,7,1,800,600,&x,&y)!=2 || x!=120 || y!=190) return 1;
+    if(aircraft_position(&p,100,1,800,600,&x,&y)!=3 || x!=220 || y!=140) return 1;
+    if(aircraft_position(&p,7,0,800,600,&x,&y)!=1 || x!=100 || y!=200) return 1;
+    p.ground=1;
+    if(aircraft_position(&p,7,1,800,600,&x,&y)!=1 || x!=100 || y!=200) return 1;
+    p.ground=0; p.track=-1;
+    if(aircraft_position(&p,7,1,800,600,&x,&y)!=1 || x!=100 || y!=200) return 1;
+    p.track=90; p.x=-10; p.y=100; p.vy=0; p.pos_age=0;
+    if(aircraft_position(&p,0,1,800,600,&x,&y)!=0) return 1;
+    if(aircraft_position(&p,10,1,800,600,&x,&y)!=2 || x!=10 || y!=100) return 1;
+    p.vx=AIR_BOUND;
+    if(aircraft_position(&p,60,1,800,600,&x,&y)!=0) return 1;
+    puts("Aircraft prediction, age, bounds and stale cap passed");
+    return 0;
+}
+
 struct route_reply { long id, metres, seconds, lat, lon, span; };
 /* C89-compatible rounding: old libc math headers may not declare round().
  * Call only after range validation; microdegrees fit in a 32-bit long. */
@@ -518,7 +616,12 @@ static Display *dpy;
 static Window win;
 static GC gc,render_gc;
 static Pixmap backing,render_target;
-static struct view ui,displayed;
+static struct view ui,displayed,air_view;
+static struct air_reply air_display;
+static time_t air_due,air_received,air_draw_due;
+static int active_job;
+static unsigned long air_color,air_estimate_color,air_stale_color;
+static int same_map(const struct view *a,const struct view *b);
 static struct result ui_results[FINDMAX];
 static int ui_count;
 static char ui_notice[256],route_notice[160];
@@ -534,6 +637,7 @@ struct completion {
     int count,ok;
     struct route_reply route,other;
     struct turn_reply turn;
+    struct air_reply aircraft;
     struct result results[FINDMAX];
     char message[256];
 };
@@ -697,16 +801,105 @@ static void draw_marker(void)
     XDrawLine(dpy,render_target,render_gc,px-10,py,px+10,py);
     XDrawLine(dpy,render_target,render_gc,px,py-10,px,py+10);
 }
+/* The event thread draws aircraft over the immutable road backing pixmap.
+ * A refresh copies that pixmap and draws only the small aircraft overlay. */
+static void draw_aircraft(void)
+{
+    int i,j,n=0,w,h,x,y,tw,th,ascent,cw,collision,age;
+    int boxes[AIRMAX][4],px[AIRMAX],py[AIRMAX],mode[AIRMAX],visible_count=0;
+    double theta,dx,dy;
+    XRectangle clip;
+    struct aircraft *p;
+    char label[48],alt[16],speed[16],status[128];
+    if(!aircraft_on || !backing) return;
+    w=displayed.width<ui.width?displayed.width:ui.width;
+    h=displayed.height<ui.height?displayed.height:ui.height;
+    if(w<1 || h<1) return;
+    age=air_display.age;
+    if(age>=0) {
+        double elapsed=difftime(time(NULL),air_received);
+        if(elapsed>0 && elapsed<86400) age+=(int)elapsed;
+    }
+    if(same_map(&air_view,&displayed) && age>=0 && age<900) {
+        clip.x=0; clip.y=0; clip.width=(unsigned short)w; clip.height=(unsigned short)h;
+        XSetClipRectangles(dpy,gc,0,0,&clip,1,Unsorted);
+        XSetForeground(dpy,gc,air_color);
+        XSetBackground(dpy,gc,background);
+        XSetLineAttributes(dpy,gc,2,LineSolid,CapButt,JoinMiter);
+        for(i=0;i<air_display.count;i++) {
+            p=&air_display.planes[i];
+            mode[i]=aircraft_position(p,age,air_predict,w,h,&px[i],&py[i]);
+            if(!mode[i]) continue;
+            visible_count++;
+            x=px[i]; y=py[i];
+            XSetForeground(dpy,gc,mode[i]==3?air_stale_color:mode[i]==2?air_estimate_color:air_color);
+            if(p->ground || p->track<0) {
+                XDrawRectangle(dpy,win,gc,x-3,y-3,6,6);
+                continue;
+            }
+            theta=p->track*PI/180.0; dx=sin(theta); dy=-cos(theta);
+            XDrawLine(dpy,win,gc,x-(int)(dx*6),y-(int)(dy*6),
+                      x+(int)(dx*12),y+(int)(dy*12));
+            XDrawLine(dpy,win,gc,x-(int)(dy*7),y+(int)(dx*7),
+                      x+(int)(dy*7),y-(int)(dx*7));
+            XDrawLine(dpy,win,gc,x-(int)(dx*5)-(int)(dy*3),y-(int)(dy*5)+(int)(dx*3),
+                      x-(int)(dx*5)+(int)(dy*3),y-(int)(dy*5)-(int)(dx*3));
+        }
+        /* Prefer distinct, non-overlapping labels. All symbols are retained. */
+        cw=font && font->max_bounds.width>0?font->max_bounds.width:6;
+        ascent=font?font->ascent:10; th=ascent+(font?font->descent:3);
+        for(i=0;i<air_display.count;i++) {
+            if(!mode[i]) continue;
+            p=&air_display.planes[i]; x=px[i]+10; y=py[i]-3;
+            if(p->alt==AIR_UNKNOWN_ALT) strcpy(alt,"?");
+            else snprintf(alt,sizeof alt,"%dft",p->alt);
+            if(p->speed<0) strcpy(speed,"?");
+            else snprintf(speed,sizeof speed,"%dkt",p->speed);
+            if(p->ground) snprintf(label,sizeof label,"%s%s GND %s",mode[i]==3?"!":"",p->label,speed);
+            else snprintf(label,sizeof label,"%s%s %s %s",mode[i]==3?"!":mode[i]==2?"~":"",p->label,alt,speed);
+            tw=(int)strlen(label)*cw;
+            if(x+tw>=w) x=px[i]-10-tw;
+            if(x<0 || y-ascent<0 || x+tw>=w || y+th-ascent>=h) continue;
+            collision=0;
+            for(j=0;j<n;j++) {
+                if(x<boxes[j][2] && x+tw>boxes[j][0] && y-ascent<boxes[j][3] &&
+                   y+th-ascent>boxes[j][1]) { collision=1; break; }
+            }
+            if(!collision) for(j=0;j<air_display.count;j++) {
+                if(j!=i && mode[j] && x<px[j]+9 && x+tw>px[j]-9 &&
+                   y-ascent<py[j]+9 && y+th-ascent>py[j]-9) {
+                    collision=1; break;
+                }
+            }
+            if(collision) continue;
+            boxes[n][0]=x; boxes[n][1]=y-ascent; boxes[n][2]=x+tw; boxes[n++][3]=y+th-ascent;
+            XSetForeground(dpy,gc,mode[i]==3?air_stale_color:mode[i]==2?air_estimate_color:air_color);
+            XDrawImageString(dpy,win,gc,x,y,label,(int)strlen(label));
+        }
+        XSetClipMask(dpy,gc,None);
+        snprintf(status,sizeof status,"OpenSky: %d/%d aircraft | %ds old | %.45s | E:%s F:off",
+                 visible_count,air_display.count,age,air_display.status,air_predict?"est":"obs");
+    } else {
+        snprintf(status,sizeof status,"OpenSky: %.80s | F off",
+            age>=900?"Snapshot expired":(air_display.status[0]?air_display.status:"Waiting for aircraft"));
+    }
+    XSetForeground(dpy,gc,statusbg);
+    XFillRectangle(dpy,win,gc,0,ui.height+16,(unsigned int)ui.width,16);
+    XSetForeground(dpy,gc,white);
+    overlay_text(6,ui.height+29,status);
+}
+
 static void expose(void)
 {
     int w,h,cells,n;
     char first[256];
-    const char *notice=ui_notice[0]?ui_notice:guidance_notice[0]?guidance_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  Right click: destination";
+    const char *notice=ui_notice[0]?ui_notice:guidance_notice[0]?guidance_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  F: aircraft  Right click: destination";
     if(backing) {
         w=displayed.width<ui.width?displayed.width:ui.width;
         h=displayed.height+FOOTER<ui.height+FOOTER?displayed.height+FOOTER:ui.height+FOOTER;
         XCopyArea(dpy,backing,win,gc,0,0,(unsigned int)w,(unsigned int)h,0,0);
     } else XClearWindow(dpy,win);
+    draw_aircraft();
     XSetForeground(dpy,gc,statusbg);
     XFillRectangle(dpy,win,gc,0,ui.height+52,(unsigned int)ui.width,32);
     XSetForeground(dpy,gc,white);
@@ -817,6 +1010,9 @@ static void *worker(void *unused)
             c.ok=plan_route(j.force==1,j.at_lat,j.at_lon,j.end_lat,j.end_lon,&c.route);
             if(c.ok && j.force==2) c.ok=plan_route(1,j.at_lat,j.at_lon,j.end_lat,j.end_lon,&c.other);
             if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
+        } else if(j.kind==JOB_AIR) {
+            c.ok=get_aircraft(j.view.lat,j.view.lon,j.view.span,j.view.width,j.view.height,&c.aircraft);
+            if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
         } else if(j.kind==JOB_DIRECTIONS) {
             c.ok=get_turn(j.view.route_id,j.force,&c.turn);
             if(!c.ok) snprintf(c.message,sizeof c.message,"%s",error_text);
@@ -842,7 +1038,7 @@ static void *worker(void *unused)
 static void cancel_work(void)
 {
     pthread_mutex_lock(&work_lock);
-    serial++; pending=0;
+    serial++; pending=0; active_job=0;
     if(worker_fd>=0) shutdown(worker_fd,SHUT_RDWR);
     pthread_mutex_unlock(&work_lock);
 }
@@ -852,12 +1048,14 @@ static void submit(int kind,int force,double a,double b)
     serial++;
     if(worker_fd>=0) shutdown(worker_fd,SHUT_RDWR);
     queued.serial=serial; queued.kind=kind; queued.force=force;
+    active_job=kind;
     queued.view=ui; queued.at_lat=a; queued.at_lon=b;
     queued.end_lat=dest_set?dest_lat:ui.lat; queued.end_lon=dest_set?dest_lon:ui.lon;
     memcpy(queued.query,query,sizeof query);
     pending=1;
     pthread_cond_signal(&work_cond);
     pthread_mutex_unlock(&work_lock);
+    if(kind==JOB_AIR) return;
     snprintf(ui_notice,sizeof ui_notice,"%s",kind==JOB_MAP?"Rendering map...":kind==JOB_REVERSE?"Looking up address...":kind==JOB_ROUTE?"Calculating route...":kind==JOB_DIRECTIONS?"Loading directions...":"Searching...");
     expose();
 }
@@ -874,10 +1072,25 @@ static void consume(void)
     pthread_mutex_unlock(&work_lock);
     if(!ready) return;
     if(c.job.serial!=current) { if(c.pixmap) XFreePixmap(dpy,c.pixmap); return; }
+    active_job=0;
+    if(c.job.kind==JOB_AIR) {
+        if(aircraft_on && same_map(&displayed,&c.job.view)) {
+            air_view=c.job.view;
+            air_display=c.aircraft;
+            air_received=time(NULL); air_draw_due=air_received+1;
+            if(!c.ok) snprintf(air_display.status,sizeof air_display.status,"%.95s",c.message);
+            if(!c.ok) air_due=time(NULL)+15;
+            expose();
+        }
+        return;
+    }
     ui_notice[0]=0;
     if(c.job.kind==JOB_MAP) {
         if(c.pixmap) {
             if(backing) XFreePixmap(dpy,backing);
+            if(!same_map(&displayed,&c.job.view)) {
+                air_display.count=0; air_display.age=-1; air_display.status[0]=0; air_due=0;
+            }
             backing=c.pixmap; displayed=c.job.view;
         } else snprintf(ui_notice,sizeof ui_notice,"Render failed; R to retry");
     } else if(c.job.kind==JOB_FIND) {
@@ -1033,10 +1246,14 @@ static int gui(void)
     background=color(colors[0],white);
     statusbg=color("#343c42",ink);
     marker_color=color("#c02020",ink);
+    air_color=color("#164c9a",ink);
+    air_estimate_color=color("#087b82",ink);
+    air_stale_color=color("#777777",ink);
+    air_display.age=-1;
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.18.2");
+    XStoreName(dpy,win,"RetroMap 0.19.2");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -1061,6 +1278,16 @@ static int gui(void)
     XMapWindow(dpy,win);
     refresh();
     while(!quit) {
+        if(aircraft_on && backing && !active_job && !search_mode && !drag &&
+           same_map(&ui,&displayed) && time(NULL)>=air_due) {
+            air_due=time(NULL)+air_poll;
+            submit(JOB_AIR,0,0,0);
+        }
+        if(aircraft_on && backing && air_display.age>=0 && !search_mode && !drag &&
+           same_map(&ui,&displayed) && time(NULL)>=air_draw_due) {
+            air_draw_due=time(NULL)+1;
+            expose();  /* 1 Hz, no map render or network request */
+        }
         if(!XPending(dpy)) {
             FD_ZERO(&fds); FD_SET(xfd,&fds); FD_SET(wakepipe[0],&fds);
             poll_wait.tv_sec=0; poll_wait.tv_usec=100000;
@@ -1099,6 +1326,12 @@ static int gui(void)
                 i=(int)(key-XK_0); if(i==0) i=10;
                 ui.visible^=1U<<i; redraw();
             }
+            else if(key==XK_f) {
+                aircraft_on=!aircraft_on;
+                air_display.count=0; air_display.age=-1; air_display.status[0]=0;
+                air_due=0; expose();
+            }
+            else if(key==XK_e) { air_predict=!air_predict; expose(); }
             else if(key==XK_b) { ui.labels_on=!ui.labels_on; redraw(); }
             else if(key==XK_a) { ui.visible=ALL_STYLES; ui.labels_on=1; redraw(); }
             else if(key==XK_space) redraw();
@@ -1185,11 +1418,11 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--aircraft] [--air-dump] [--air-poll seconds] [--no-air-predict] [--flat] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
 }
 int main(int argc,char **argv)
 {
-    int i,dump=0;
+    int i,dump=0,air_dump=0;
     const char *find_query=NULL;
     int reverse_query=0,route_query=0,shortest=0;
     double ends[4]={0,0,0,0};
@@ -1215,6 +1448,15 @@ int main(int argc,char **argv)
             map_timeout=(int)n;
         }
         else if(!strcmp(argv[i],"--dump")) dump=1;
+        else if(!strcmp(argv[i],"--aircraft")) aircraft_on=1;
+        else if(!strcmp(argv[i],"--air-dump")) air_dump=1;
+        else if(!strcmp(argv[i],"--air-poll") && i+1<argc) {
+            char *end;
+            long n=strtol(argv[++i],&end,10);
+            if(*end || n<1 || n>3600) { usage(argv[0]); return 1; }
+            air_poll=(int)n;
+        }
+        else if(!strcmp(argv[i],"--no-air-predict")) air_predict=0;
         else if(!strcmp(argv[i],"--uppercase")) uppercase_labels=1;
         else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
         else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }
@@ -1235,13 +1477,23 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"--hide") && i+1<argc) {
             if(!hide_keys(argv[++i])) { usage(argv[0]); return 1; }
         }
-        else if(!strcmp(argv[i],"--selftest")) return rotation_selftest();
+        else if(!strcmp(argv[i],"--selftest")) return rotation_selftest() || air_position_selftest();
         else if(!strcmp(argv[i],"--hgr")) { profile="HGR"; width=280; height=192; dump=1; }
         else { usage(argv[0]); return 1; }
     }
     if(!(lat>=-MAXLAT && lat<=MAXLAT && lon>=-180 && lon<=180 && span>=10 && span<=10000000)
         || port<1 || port>65535 || width<16 || width>4096 || height<16 || height>4096) {
         usage(argv[0]); return 1;
+    }
+    if(air_dump) {
+        static struct air_reply air;
+        if(!get_aircraft(lat,lon,span,width,height,&air)) { fprintf(stderr,"%s\n",error_text); return 1; }
+        printf("AIR2 %d %d %s (OpenSky Network / synthetic demo)\n",air.count,air.age,air.status);
+        for(i=0;i<air.count;i++) {
+            struct aircraft *p=&air.planes[i];
+            printf("%ld %ld %d %d %d %d %d %ld %ld %s\n",p->x,p->y,p->track,p->alt,p->speed,p->ground,p->pos_age,p->vx,p->vy,p->label);
+        }
+        return 0;
     }
     if(turn_id) {
         struct turn_reply turn;

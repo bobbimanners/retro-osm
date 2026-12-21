@@ -1,4 +1,4 @@
-# RetroMap 0.18.2 (legacy route compatibility)
+# RetroMap 0.19.2 (aircraft diagnostics)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,6 +23,13 @@ Components:
 
 ## Quick start (synthetic map)
 
+Version 0.19.2 reports received vs visible targets and upstream fetch/parse
+counts, to diagnose empty displays.
+Version 0.19.1 adds bounded client-side dead reckoning and adjustable
+OpenSky/cache polling for the X11 overlay.
+Version 0.19 adds an optional aircraft overlay for X11, independent of road
+map rendering. Install aircraft.py alongside the server. Apple II and cache
+formats are unchanged.
 Version 0.18.2 avoids C99 round() in the X11 route request, validates
 coordinates before conversion and logs outgoing ROUTE commands to stderr.
 The 0.18.1 server and caches are unchanged.
@@ -231,6 +238,100 @@ Panning, zooming and resizing still cancel outdated requests immediately.
 The server logs the viewport, compilation time, cancellations and any
 send failures. The 4 MiB display-list limit is unchanged.
 
+### Experimental aircraft overlay (X11)
+
+Press **F** to toggle aircraft, or start the X11 client with `--aircraft`.
+The server must explicitly enable a data source. To try the display without
+Internet access, or without spending any API credits:
+
+    python3 mapserver.py --demo --aircraft-demo
+    ./retromap --aircraft -s 60000
+
+Or keep your normal OSM/routing setup and add `--aircraft-demo` to the
+server command. Eight synthetic targets move on the map and are labelled
+as synthetic data in the status line.
+
+For personal educational experiments using OpenSky Network, consult its
+[current terms](https://opensky-network.org/about/terms-of-use) before
+enabling the feed. The free REST API is limited to non-profit research
+and education; operational applications require a written licence.
+RetroMap is not an aviation navigation or air traffic control system.
+Do not use this data for flight or other safety-critical decisions.
+
+    python3 mapserver.py ontario.osm.pbf --routing --opensky
+    ./retromap --aircraft -s 100000
+
+Anonymous requests default to at most one upstream request per 240 seconds.
+For an authenticated account, create an OAuth2 API client on the OpenSky
+account page, download its credentials.json, and keep it private on the
+server (not in the Git repository or on retro clients):
+
+    python3 mapserver.py ontario.osm.pbf --routing --opensky --opensky-credentials /path/to/credentials.json
+
+Authenticated polling defaults to 30 seconds. `--opensky-interval SECONDS`
+can shorten or lengthen this (minimum 10 seconds anonymously, 5 seconds
+authenticated, matching OpenSky's timestamp resolution). For intermittent
+viewing, e.g. start the server with `--opensky-interval 10` and the X11
+client with `--air-poll 1`. The latter is only the LAN cache polling
+interval; it does not spend additional upstream credits. There is still
+a daily OpenSky quota, so faster rates will exhaust it sooner if left
+running. The server reports remaining credits when OpenSky supplies the
+header and honours HTTP 429 backoff. A shared regional cache and one background
+HTTP thread keep maps responsive; no upstream query occurs until a client
+requests aircraft. Multiple clients share the same snapshot and rate
+limit. Regional queries are capped at 25 square degrees (one states
+credit); zoom in if the map is larger. Panning within the cached region
+does not trigger extra upstream calls, and moving outside it may require
+waiting for the next scheduled fetch. HTTP 429 honours the provider's
+retry interval. See the [REST API documentation](https://openskynetwork.github.io/opensky-api/rest.html)
+for current quotas and authentication details.
+
+Aircraft are drawn on top of the existing map pixmap, using ground-track
+or a small square for ground/unknown-track targets, callsign (or ICAO
+hex ID), barometric altitude in feet and speed in knots. Missing fields
+are shown as ?, labels avoid each other, and up to 512 aircraft are
+displayed. The status row shows OpenSky attribution, snapshot age and
+fetch status in place of rendering statistics while enabled. The client
+checks for new data every five seconds by default when idle (adjustable
+with `--air-poll SECONDS`, 1-3600), without re-rendering the map.
+
+Dead reckoning updates the overlay once per second, from each aircraft's
+last reported position, position-report age, true ground track and
+ground speed. Teal symbols and a ~ before the callsign indicate an
+estimated position. After 60 seconds from the individual position
+report the estimate freezes, becomes grey, and is marked ! (stale).
+Ground targets and targets without valid speed or track are not moved.
+Blue symbols with no prefix are reported positions. New reports
+replace estimates, which can jump when an aircraft turns or changes
+speed. Press E to toggle between estimated and reported positions,
+or start with `--no-air-predict`. Cached snapshots do not restart the
+60-second prediction window. Actual coverage, accuracy and latency
+depend on OpenSky; this is a visualization, not a flight aid.
+
+Headless diagnostic:
+
+    ./mapdump -s 100000 --air-dump
+
+The first request may return `AIR2 0 -1 Fetching OpenSky` because upstream
+requests are asynchronous. Repeat the diagnostic after the server logs
+the completed fetch. The X11 footer shows visible/received targets; the
+server logs query bounds, raw and valid state counts, rejected missing
+coordinates/timestamps and snapshot age. No credentials are printed.
+
+The independent text command is `AIR lat lon span width height`, with
+the same viewport units as MAP. Reply: `AIR count age_seconds status`,
+followed by count lines of
+`x y track_deg altitude_ft speed_kt ground callsign`. Age -1 indicates no
+snapshot, track/speed -1 mean unknown and altitude -99999 means unknown.
+The 0.19.1 client requests `AIR2` using the same arguments and response
+header format (with AIR2 instead of AIR). Its records add position age in
+seconds relative to the snapshot and horizontal/vertical velocities in
+millipixels per second:
+`x y track_deg altitude_ft speed_kt ground pos_age vx vy callsign`.
+Initial positions may be offscreen if the predicted path can enter the
+viewport. AIR remains compatible with the 0.19 client. The new client
+needs the updated server; Apple II display-list formats are unchanged.
+
 ### Client-side feature filtering
 
 All classes are initially visible. Toggle them with the number keys:
@@ -315,11 +416,15 @@ Other client options:
     -s METRES     Initial horizontal map width (ground metres at center)
     -g W H        Initial map dimensions in pixels (footer is extra)
     --dump        Request and validate the display list, print its statistics
+    --aircraft    Enable aircraft overlay (X11 only; F toggles)
+    --air-dump    Request and print an AIR2 aircraft snapshot, then exit
+    --air-poll N  Cache polling interval in seconds (default 5)
+    --no-air-predict   Start with reported aircraft positions only (E toggles)
     --flat        Request horizontal labels (v3)
     --uppercase   Draw map labels in uppercase (X11 only)
     --legacy      Use the older v2 protocol (or v1 together with --flat)
     --hide KEYS   Hide the listed classes (0-9) and optionally b for labels
-    --selftest    Run the monochrome mask rotation unit test and exit
+    --selftest    Run mask rotation and aircraft prediction unit tests and exit
     --hgr         Request a 280x192 HGR-profile map and print statistics
 
 Use the v0.3 or newer server for feature filtering including service/parking and their

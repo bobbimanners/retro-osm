@@ -3,5 +3,6 @@
 ./mapserver.py ontario-map.osm.pbf --bind 0.0.0.0 --port 8765 \
     --nominatim-url https://nominatim.openstreetmap.org/search \
     --nominatim-countries ca \
+    --opensky --opensky-interval 10 \
     --routing \
     --cache gta.retromap.sqlite

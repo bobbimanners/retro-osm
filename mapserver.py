@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""RetroMap v0.18.1: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.19.2: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
 from itertools import chain
 from routing import RoadGraph, PackedRoadGraph
 import a2font
+import aircraft
 import hashlib
 import json
 import os
@@ -1075,7 +1076,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.18.1 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.19.2 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1224,6 +1225,12 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith((b"AIR ",b"AIR2 ")):
+                source=getattr(self.server,"aircraft",None)
+                if source is None: raise ValueError("aircraft disabled; start server with --opensky or --aircraft-demo")
+                cmd,lat,lon,span,w,h=line.decode("ascii").split()
+                self.wfile.write(aircraft.compile_aircraft(source,float(lat),float(lon),float(span),int(w),int(h),predict=cmd=="AIR2"))
+                return
             if line.startswith(b"TURN "):
                 _,rid,index=line.decode("ascii").split()
                 route=self.get_route(rid)
@@ -1333,15 +1340,28 @@ def main():
     p.add_argument("--nominatim-contact",default="",help="Optional contact in identifying HTTP User-Agent")
     p.add_argument("--nominatim-countries",default="",help="Optional countrycodes filter, e.g. ca")
     p.add_argument("--search-cache",default="~/.cache/retromap/nominatim.sqlite3",help="Persistent geocoding cache")
+    air=p.add_mutually_exclusive_group()
+    air.add_argument("--opensky",action="store_true",help="Enable experimental OpenSky overlay (see provider terms)")
+    air.add_argument("--aircraft-demo",action="store_true",help="Enable synthetic aircraft, no network")
+    p.add_argument("--opensky-credentials",help="OAuth client credentials JSON, server only")
+    p.add_argument("--opensky-interval",type=int,help="Seconds between OpenSky requests (default 240/30, minimum 10/5 anonymous/authenticated)")
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
+    if not args.opensky and (args.opensky_credentials or args.opensky_interval is not None):
+        p.error("OpenSky credentials/interval require --opensky")
+    try:
+        source=aircraft.OpenSky(args.opensky_credentials,args.opensky_interval) if args.opensky else (aircraft.DemoAircraft() if args.aircraft_demo else None)
+    except (OSError,ValueError) as e:
+        p.error(str(e))
     data=demo(args.routing) if args.demo else load(args.file,args.routing,args.cache)
     with Server((args.bind,args.port),Handler) as server:
         server.map=data
+        server.aircraft=source
+        print("Aircraft overlay: "+("OpenSky (on demand)" if args.opensky else "synthetic" if args.aircraft_demo else "disabled"),flush=True)
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.18.1 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.19.2 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
