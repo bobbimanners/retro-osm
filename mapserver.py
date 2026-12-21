@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RetroMap v0.17: compile OSM ways into a compact screen-space display list."""
+"""RetroMap v0.18.1: compile OSM ways into a compact screen-space display list."""
 import argparse
 from collections import OrderedDict, defaultdict, deque
 from array import array
@@ -716,14 +716,13 @@ def simplify_screen(points, tolerance):
     return [points[i] for i in sorted(keep)]
 
 
-def merge_major_roads(groups):
+def merge_major_roads(groups,kinds=(MOTORWAY,MAIN,SECONDARY)):
     """Join same-class/name degree-two endpoints without inventing edges.
     Preserve junctions and simplify the resulting chains, then re-chunk."""
-    from collections import defaultdict
     sets=defaultdict(list)
     result=[]
     for kind,name,pts,length in groups:
-        if kind in (MOTORWAY,MAIN,SECONDARY):
+        if kind in kinds:
             sets[kind,name].append(pts)
         else:
             result.append((kind,name,pts,length))
@@ -754,6 +753,175 @@ def merge_major_roads(groups):
                 length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(part,part[1:]))
                 result.append((kind,name,part,length))
     return result
+
+
+# Road labels use separate, more tolerant geometry. Never simplify or join
+# the actual display geometry merely to obtain a label baseline.
+LABEL_ROADS={MOTORWAY,MAIN,SECONDARY,LOCAL,SERVICE}
+REPEAT_ROADS={MOTORWAY,MAIN,SECONDARY}
+
+
+# Display-only English road suffixes. Do not abbreviate words in the
+# actual name (e.g. Avenue Road -> Avenue Rd), routing or geocoding.
+ROAD_SUFFIXES={
+    "street":"St", "road":"Rd", "avenue":"Ave", "boulevard":"Blvd",
+    "drive":"Dr", "crescent":"Cres", "court":"Ct", "lane":"Ln",
+    "place":"Pl", "terrace":"Ter", "parkway":"Pkwy", "trail":"Trl",
+    "highway":"Hwy", "expressway":"Expy", "freeway":"Fwy",
+    "circle":"Cir", "square":"Sq", "gardens":"Gdns", "grove":"Grv",
+    "heights":"Hts", "close":"Cl", "point":"Pt",
+}
+ROAD_DIRECTIONS={
+    "north":"N", "south":"S", "east":"E", "west":"W",
+    "northeast":"NE", "northwest":"NW", "southeast":"SE", "southwest":"SW",
+}
+SHORT_ROAD_SUFFIXES={s.lower() for s in ROAD_SUFFIXES.values()}
+SHORT_ROAD_DIRECTIONS={s.lower():s for s in ROAD_DIRECTIONS.values()}
+
+
+def abbreviate_road_name(name):
+    words=name.split()
+    if len(words)<2: return name
+    def short(word,abbr):
+        return abbr.upper() if word.isupper() else abbr
+    # A directional suffix only counts after a recognized road type.
+    end=len(words)-1
+    key=words[end].lower().rstrip(".")
+    direction=ROAD_DIRECTIONS.get(key) or SHORT_ROAD_DIRECTIONS.get(key)
+    if direction and end>=2:
+        suffix=words[end-1].lower().rstrip(".")
+        if suffix in ROAD_SUFFIXES or suffix in SHORT_ROAD_SUFFIXES:
+            words[end]=short(words[end],direction)
+            end-=1
+    abbr=ROAD_SUFFIXES.get(words[end].lower())
+    if abbr and end>0:
+        words[end]=short(words[end],abbr)
+    # Numbered highways often have the road type at the beginning instead.
+    # Don't change proper names such as Highway of Heroes.
+    if (words[0].lower()=="highway" and
+            re.fullmatch(r"[0-9]+[A-Za-z]?",words[1]) and
+            (len(words)==2 or (len(words)==3 and
+             (words[2].lower() in ROAD_DIRECTIONS or
+              words[2].upper() in ROAD_DIRECTIONS.values())))):
+        words[0]=short(words[0],"Hwy")
+        if len(words)==3 and words[2].lower() in ROAD_DIRECTIONS:
+            words[2]=short(words[2],ROAD_DIRECTIONS[words[2].lower()])
+    return " ".join(words)
+
+
+def label_baselines(pts,dhgr,tw):
+    """Longest approximately straight runs in physical screen pixels."""
+    physical=[(x/2,y) for x,y in pts] if dhgr else pts
+    simple=simplify_screen(physical,1.7 if dhgr else 2.2)
+    choices=[]
+    for a,b in zip(simple,simple[1:]):
+        dx,dy=b[0]-a[0],b[1]-a[1]
+        length=math.hypot(dx,dy)
+        # A modest overhang is preferable to hiding a whole street name.
+        if length<tw*0.58: continue
+        if dx<0 or (dx==0 and dy>0): a,b=b,a; dx,dy=-dx,-dy
+        choices.append((length,a,b,math.atan2(dy,dx)))
+    return sorted(choices,key=lambda c:-c[0])[:8]
+
+
+def add_way_labels(out,selected,w,h,profile,mpp,budget,wire_style,cancelled):
+    dhgr=profile in ("DHGR","DHGRR")
+    rot_a2=profile=="DHGRR"
+    retro=profile in ("HGR","DHGR","DHGRR")
+    rotated=profile in ("X11R","X11F")
+    extended=profile in FILTER_PROFILES
+    # Physical width is 280 pixels for DHGR (two dots per physical pixel).
+    physical_w=w/2 if dhgr else w
+    cap=28 if dhgr else (16 if retro else min(350,max(100,w*h//7000)))
+    charw,charh=(6,7) if dhgr else ((5,7) if retro else (7,13))
+    eligible=[]
+    for g in selected:
+        kind,name,pts,length=g
+        cutoff=45 if retro else (180 if kind==MOTORWAY else 80 if kind==MAIN else 45)
+        if kind in LABEL_ROADS and name and mpp<cutoff:
+            eligible.append(g)
+    if not eligible or len(out)+10>budget: return True
+    # Join consecutive same-name fragments at degree-two endpoints just for
+    # labels, including local streets. Keep distinct classes for filtering.
+    candidates=merge_major_roads(eligible,LABEL_ROADS)
+    candidates.sort(key=lambda g:(-PRIORITY[g[0]],-g[3]))
+    boxes=[]; centres=defaultdict(list)
+
+    def place(kind,name,pts,repeat=False):
+        raw=abbreviate_road_name(name).encode("ascii","replace")[:(36 if dhgr else 63)]
+        tw=len(raw)*charw
+        if not raw or tw>max(physical_w,h): return False
+        for length,a,b,heading in label_baselines(pts,dhgr,tw):
+            # Try middle first; then alternate locations and both sides.
+            # Long major roads can be labelled again far from earlier labels.
+            fractions=(.5,.28,.72,.12,.88) if length>=tw*1.4 else (.5,.35,.65)
+            if repeat and length>400:
+                fractions=fractions+tuple(i/10 for i in range(1,10))
+            for f in fractions:
+                px=a[0]+f*(b[0]-a[0]); py=a[1]+f*(b[1]-a[1])
+                if repeat and any(math.hypot(px-x,py-y)<320 for x,y in centres[name]):
+                    continue
+                for side in (1,-1):
+                    angle=round(heading*256/(2*math.pi))%256 if rotated else 0
+                    theta=heading if rot_a2 else angle*2*math.pi/256
+                    # Offset relative to road direction even for flat text.
+                    gap=charh/2+(3 if retro else 5)
+                    x=px+side*math.sin(heading)*gap
+                    y=py-side*math.cos(heading)*gap
+                    if rot_a2:
+                        c,s=math.cos(theta),math.sin(theta)
+                        bw=2*math.ceil(abs(c)*tw+abs(s)*7)
+                        bh=math.ceil(abs(s)*tw+abs(c)*7)
+                        xx=round(x*2-bw/2); yy=round(y-bh/2)
+                        if not (0<=xx and 0<=yy and 0<bh<256 and xx+bw<=w and yy+bh<=h): continue
+                        box=(xx/2-1,yy-1,(xx+bw)/2+1,yy+bh+1)
+                    elif rotated or extended:
+                        c,s=math.cos(theta),math.sin(theta)
+                        bw=math.ceil(abs(c)*tw/2+abs(s)*charh/2)+2
+                        bh=math.ceil(abs(s)*tw/2+abs(c)*charh/2)+2
+                        xx=round(x); yy=round(y)
+                        box=(xx-bw,yy-bh,xx+bw,yy+bh)
+                    else:
+                        xx=round(x-tw/2); yy=round(y+charh/2)
+                        box=(xx-2,yy-charh-2,xx+tw+2,yy+2)
+                        if dhgr: xx*=2
+                    if box[0]<0 or box[1]<0 or box[2]>=physical_w or box[3]>=h: continue
+                    if any(box[0]<q[2] and box[2]>q[0] and box[1]<q[3] and box[3]>q[1] for q in boxes): continue
+                    if rot_a2:
+                        # Check size before rasterising; only accepted candidates
+                        # need the relatively expensive rotated bitmap.
+                        if len(out)+8+((bw+7)//8)*bh+1>budget: continue
+                        bw,bh,bits=a2font.raster(raw.upper(),theta)
+                        record=struct.pack("<BBHHHB",5,wire_style(kind),xx,yy,bw,bh)
+                        label=bits
+                    elif extended:
+                        record=struct.pack("<BBHHBB",STYLED_TEXT,wire_style(kind),xx,yy,angle,len(raw))
+                        label=raw
+                    elif rotated:
+                        record=struct.pack("<BHHBB",ROTEXT,xx,yy,angle,len(raw))
+                        label=raw
+                    else:
+                        record=struct.pack("<BHHB",TEXT,xx,yy,len(raw))
+                        label=raw
+                    if len(out)+len(record)+len(label)+1>budget: continue
+                    out.extend(record); out.extend(label)
+                    boxes.append(box); centres[name].append((px,py))
+                    return True
+        return False
+
+    # Get one of each name on screen before repeating long arterial roads.
+    for index,(kind,name,pts,length) in enumerate(candidates):
+        if cancelled and index%64==0 and cancelled(): return False
+        if len(boxes)>=cap: return True
+        if name not in centres: place(kind,name,pts)
+    if not retro:
+        for index,(kind,name,pts,length) in enumerate(candidates):
+            if cancelled and index%64==0 and cancelled(): return False
+            if len(boxes)>=cap: break
+            if kind in REPEAT_ROADS and name in centres and len(centres[name])<4:
+                while len(boxes)<cap and len(centres[name])<4 and place(kind,name,pts,True):
+                    pass
+    return True
 
 
 def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None):
@@ -869,7 +1037,7 @@ def _compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None
                 continue
             for g in layer:
                 size=3+4*len(g[2])
-                if used+size<=budget-2048:
+                if used+size<=budget-(3072 if mpp<45 else 2048):
                     selected.append(g); used+=size
     else:
         for index,g in enumerate(ranked):
@@ -886,71 +1054,8 @@ def _compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None
         out.extend((POLYLINE,wire_style(kind),len(pts)))
         for x,y in pts:
             out.extend(struct.pack("<HH",x,y))
-    # Simple label placement: one label per name, along a long visible segment.
-    boxes=[]
-    names=set()
-    max_labels=20 if dhgr else (12 if retro else 100)
-    charw, charh = (12,8) if dhgr else ((5,7) if retro else (7,13))
-    if mpp < 45:
-        for kind,name,pts,length in sorted(selected,key=lambda g:(-PRIORITY[g[0]],-g[3])):
-            if not name or name in names or kind in WATER_KINDS or kind < LOCAL or len(boxes)>=max_labels:
-                continue
-            raw=name.encode("ascii","replace")[:(36 if dhgr else 63)]
-            tw=len(raw)*charw
-            if not rot_a2 and length<tw*0.65:
-                continue
-            a,b=max(zip(pts,pts[1:]),key=lambda ab: math.hypot(ab[1][0]-ab[0][0],ab[1][1]-ab[0][1]))
-            if rot_a2:
-                dx,dy=(b[0]-a[0])/2,b[1]-a[1]
-                if dx<0 or (dx==0 and dy>0): dx,dy=-dx,-dy
-                if math.hypot(dx,dy)<len(raw)*6: continue
-                theta=math.atan2(dy,dx)
-                bw,bh,bits=a2font.raster(raw.upper(),theta)
-                x=round((a[0]+b[0])/2+math.sin(theta)*14-bw/2)
-                y=round((a[1]+b[1])/2-math.cos(theta)*7-bh/2)
-                box=(x-2,y-2,x+bw+2,y+bh+2)
-                if not (0<=x<w and 0<=y<h and bh<256 and bw<=w): continue
-                record=struct.pack("<BBHHHB",5,wire_style(kind),x,y,bw,bh)
-                raw=bits
-            elif profile in ("X11R","X11F","X11FL"):
-                # Keep text upright (left-to-right in screen coordinates).
-                dx,dy=b[0]-a[0],b[1]-a[1]
-                if dx<0 or (dx==0 and dy>0):
-                    dx,dy=-dx,-dy
-                if math.hypot(dx,dy)<tw:
-                    continue
-                angle=round(math.atan2(dy,dx)*256/(2*math.pi))%256 if profile!="X11FL" else 0
-                theta=angle*2*math.pi/256
-                c,s=math.cos(theta),math.sin(theta)
-                # Offset to the side of the road; anchor is the text center.
-                gap=charh/2+5
-                x=round((a[0]+b[0])/2+s*gap)
-                y=round((a[1]+b[1])/2-c*gap)
-                bw=math.ceil(abs(c)*tw/2+abs(s)*charh/2)+3
-                bh=math.ceil(abs(s)*tw/2+abs(c)*charh/2)+3
-                box=(x-bw,y-bh,x+bw,y+bh)
-                record=None
-                if 0<=x<w and 0<=y<h:
-                    record=struct.pack("<BBHHBB",STYLED_TEXT,kind,x,y,angle,len(raw)) if extended else struct.pack("<BHHBB",ROTEXT,x,y,angle,len(raw))
-                if record is None:
-                    continue
-            else:
-                x=(a[0]+b[0])//2-tw//2
-                y=(a[1]+b[1])//2-4
-                box=(x-2,y-charh-2,x+tw+2,y+3)
-                if not (0<=x<w and 0<=y<h):
-                    continue
-                record=struct.pack("<BHHB",TEXT,x,y,len(raw))
-            if box[0]<0 or box[1]<0 or box[2]>=w or box[3]>=h:
-                continue
-            if any(box[0]<q[2] and box[2]>q[0] and box[1]<q[3] and box[3]>q[1] for q in boxes):
-                continue
-            if len(out)+len(record)+len(raw)+1>budget:
-                continue
-            out.extend(record)
-            out.extend(raw)
-            boxes.append(box)
-            names.add(name)
+    if not add_way_labels(out,selected,w,h,profile,mpp,budget,wire_style,cancelled):
+        return None
     out.extend(route_payload)
     out.append(END)
     return bytes(out)
@@ -970,7 +1075,7 @@ class Geocoder:
             if r.scheme not in ("http","https") or not r.netloc or r.fragment or r.query:
                 raise ValueError("invalid Nominatim reverse URL")
         self.countries=countries
-        self.agent="RetroMap/0.17 (personal retro map viewer"+("; "+contact if contact else "")+")"
+        self.agent="RetroMap/0.18.1 (personal retro map viewer"+("; "+contact if contact else "")+")"
         self.last_end=None
         if cache != ":memory:":
             path=Path(cache).expanduser()
@@ -1236,7 +1341,7 @@ def main():
         server.map=data
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.17 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.18.1 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

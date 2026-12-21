@@ -48,6 +48,7 @@ static struct result results[FINDMAX];
 static int result_count;
 static unsigned int visible=ALL_STYLES;
 static int labels_on=1;
+static int uppercase_labels=0;
 static unsigned long shown_lines,shown_vertices,shown_labels;
 static unsigned long class_lines[12],class_vertices[12];
 static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking","route"};
@@ -518,7 +519,7 @@ struct completion {
 };
 static struct completion done;
 static int has_done;
-static XFontStruct *font;
+static XFontStruct *font,*mapfont;
 static unsigned long palette[12],background,ink,statusbg,white;
 static Atom wmdelete;
 static int search_mode,selected,marker_on;
@@ -547,8 +548,17 @@ static void draw_line(int style,const unsigned char *p,int n)
     XSetLineAttributes(dpy,render_gc,widths[style],ls,CapRound,JoinRound);
     XDrawLines(dpy,render_target,render_gc,points,n,CoordModeOrigin);
 }
+static const unsigned char *label_case(const unsigned char *p,int n,unsigned char *tmp)
+{
+    int i;
+    if(!uppercase_labels) return p;
+    for(i=0;i<n;i++) tmp[i]=(p[i]>='a' && p[i]<='z')?(unsigned char)(p[i]-'a'+'A'):p[i];
+    return tmp;
+}
 static void draw_text(int x,int y,const unsigned char *p,int n)
 {
+    unsigned char upper[256];
+    p=label_case(p,n,upper);
     XSetForeground(dpy,render_gc,ink);
     XSetBackground(dpy,render_gc,background);
     XDrawImageString(dpy,render_target,render_gc,x,y,(const char *)p,n);
@@ -562,12 +572,13 @@ static void draw_rotated_text(int x,int y,int angle,const unsigned char *p,int n
     XImage *im;
     XCharStruct ext;
     int dir,asc,desc,sw,sh,left,right,u,v,dw,dh,ox,oy;
-    unsigned char *src,*dst;
-    if(!font) {
+    unsigned char *src,*dst,upper[256];
+    p=label_case(p,n,upper);
+    if(!mapfont) {
         draw_text(x-n*3,y+4,p,n);
         return;
     }
-    XTextExtents(font,(const char *)p,n,&dir,&asc,&desc,&ext);
+    XTextExtents(mapfont,(const char *)p,n,&dir,&asc,&desc,&ext);
     left=ext.lbearing<0?ext.lbearing:0;
     right=ext.rbearing>ext.width?ext.rbearing:ext.width;
     sw=right-left; sh=asc+desc;
@@ -583,7 +594,7 @@ static void draw_rotated_text(int x,int y,int angle,const unsigned char *p,int n
     XSetForeground(dpy,mgc,0);
     XFillRectangle(dpy,source,mgc,0,0,(unsigned int)sw,(unsigned int)sh);
     XSetForeground(dpy,mgc,1);
-    XSetFont(dpy,mgc,font->fid);
+    XSetFont(dpy,mgc,mapfont->fid);
     XDrawString(dpy,source,mgc,-left,asc,(const char *)p,n);
     im=XGetImage(dpy,source,0,0,(unsigned int)sw,(unsigned int)sh,1,ZPixmap);
     XFreeGC(dpy,mgc);
@@ -708,6 +719,7 @@ static Pixmap render_frame(void)
         (unsigned int)DefaultDepth(dpy,DefaultScreen(dpy)));
     XSetForeground(dpy,render_gc,background);
     XFillRectangle(dpy,render_target,render_gc,0,0,(unsigned int)width,(unsigned int)height);
+    if(mapfont) XSetFont(dpy,render_gc,mapfont->fid);
     if(payload && !decode(payload,payload_len,1)) {
         XFreePixmap(dpy,render_target); return None;
     }
@@ -732,6 +744,7 @@ static Pixmap render_frame(void)
         strcat(legend,item);
     }
     strcat(legend,labels_on?"B:labels+":"B:labels-");
+    if(font) XSetFont(dpy,render_gc,font->fid);
     XSetForeground(dpy,render_gc,statusbg);
     XFillRectangle(dpy,render_target,render_gc,0,height,(unsigned int)width,FOOTER);
     XSetForeground(dpy,render_gc,white);
@@ -1003,7 +1016,7 @@ static int gui(void)
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.17");
+    XStoreName(dpy,win,"RetroMap 0.18");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;
@@ -1012,6 +1025,9 @@ static int gui(void)
     XSetWMProtocols(dpy,win,&wmdelete,1);
     gc=XCreateGC(dpy,win,0,NULL);
     font=XLoadQueryFont(dpy,"fixed");
+    mapfont=XLoadQueryFont(dpy,"7x13bold");
+    if(!mapfont) mapfont=XLoadQueryFont(dpy,"-misc-fixed-bold-r-normal--13-120-75-75-c-70-iso8859-1");
+    if(!mapfont) mapfont=font;
     if(font) XSetFont(dpy,gc,font->fid);
     render_gc=XCreateGC(dpy,win,0,NULL);
     if(font) XSetFont(dpy,render_gc,font->fid);
@@ -1139,6 +1155,7 @@ static int gui(void)
     close(wakepipe[0]); close(wakepipe[1]);
     if(backing) XFreePixmap(dpy,backing);
     XFreeGC(dpy,render_gc);
+    if(mapfont && mapfont!=font) XFreeFont(dpy,mapfont);
     if(font) XFreeFont(dpy,font);
     XFreeGC(dpy,gc);
     XCloseDisplay(dpy);
@@ -1148,7 +1165,7 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--flat] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
 }
 int main(int argc,char **argv)
 {
@@ -1178,6 +1195,7 @@ int main(int argc,char **argv)
             map_timeout=(int)n;
         }
         else if(!strcmp(argv[i],"--dump")) dump=1;
+        else if(!strcmp(argv[i],"--uppercase")) uppercase_labels=1;
         else if(!strcmp(argv[i],"--find") && i+1<argc) find_query=argv[++i];
         else if(!strcmp(argv[i],"--reverse") && i+2<argc) { revlat=atof(argv[++i]); revlon=atof(argv[++i]); reverse_query=1; }
         else if(!strcmp(argv[i],"--turn") && i+2<argc) {

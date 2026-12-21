@@ -1,4 +1,4 @@
-# RetroMap 0.17 (turn-by-turn route browsing)
+# RetroMap 0.18.1 (compact road labels)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,7 +23,16 @@ Components:
 
 ## Quick start (synthetic map)
 
-Version 0.17 adds position-aware turn-by-turn browsing on X11 and Apple II, retaining 0.16 feature-class spatial indexes.
+Version 0.18.1 abbreviates common English road suffixes and directional
+suffixes in map labels (e.g. Finch Avenue West becomes Finch Ave W). This
+is server-side only; stored names, search and directions are unchanged.
+Version 0.18 improves road naming on both clients: the server joins
+same-name fragments for label placement, finds nearly straight runs,
+tries alternate positions, and repeats major road names on large X11 maps.
+The X11 client uses the bold 7x13 core font (falling back to fixed) for map
+labels; use `--uppercase` for capital letters. Apple II bitmap labels use
+the existing wire format and require no client rebuild. No cache rebuild
+is needed. Version 0.17 added position-aware turn-by-turn browsing.
 Existing clients work without requesting a route. Install routing.py and
 a2font.py alongside mapserver.py. Existing config, search and map commands
 are unchanged.
@@ -304,6 +313,7 @@ Other client options:
     -g W H        Initial map dimensions in pixels (footer is extra)
     --dump        Request and validate the display list, print its statistics
     --flat        Request horizontal labels (v3)
+    --uppercase   Draw map labels in uppercase (X11 only)
     --legacy      Use the older v2 protocol (or v1 together with --flat)
     --hide KEYS   Hide the listed classes (0-9) and optionally b for labels
     --selftest    Run the monochrome mask rotation unit test and exit
@@ -554,7 +564,7 @@ tested on your machine; the XML importer and network path were exercised.
   features are not rendered. Parks and water areas are outlines.
 - Simple screen-space feature filtering and exact-collinear simplification,
   not full Douglas–Peucker or topology preservation.
-- Simple straight-segment labels with optional rotation; no curved text or Unicode.
+- Nearly straight road-run labels with optional rotation; no curved text or Unicode.
 - For rotated X11 labels each nonzero angle causes an XGetImage round trip.
   This has not been benchmarked on a 486; glyph-mask caching could improve it.
 - Cooperative background map fetching/rendering; no real-time drag animation.

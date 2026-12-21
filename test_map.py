@@ -91,11 +91,54 @@ class TestMap(unittest.TestCase):
         p=m.compile_map(data,43.75,-79.58,3000,800,578,"X11R")
         records=parse(p,800,578)
         labels=[r for r in records if r[0]=="rotated"]
-        self.assertEqual(labels,[("rotated",32,b"Diagonal Avenue")])
+        self.assertEqual(labels,[("rotated",32,b"Diagonal Ave")])
         legacy=parse(m.compile_map(data,43.75,-79.58,3000,800,578,"X11"),800,578)
         self.assertTrue(any(r[0]=="text" for r in legacy))
         self.assertFalse(any(r[0]=="rotated" for r in legacy))
         subprocess.check_call([os.path.join(HERE,"mapdump"),"--selftest"])
+
+    def test_abbreviated_road_labels(self):
+        cases={
+            "Finch Avenue West":"Finch Ave W",
+            "Royalcrest Road":"Royalcrest Rd",
+            "Avenue Road":"Avenue Rd",
+            "St. Clair Avenue West":"St. Clair Ave W",
+            "Street Road":"Street Rd",
+            "North Queen Street":"North Queen St",
+            "HIGHWAY 407":"HWY 407",
+            "Highway 7A East":"Hwy 7A E",
+            "Highway of Heroes":"Highway of Heroes",
+            "Finch Ave. West":"Finch Ave. W",
+            "Finch Avenue W":"Finch Ave W",
+            "Queen Street":"Queen St",
+            "QUEEN STREET":"QUEEN ST",
+            "Broadway":"Broadway",
+            "The West":"The West",
+            "Rue Saint-Denis":"Rue Saint-Denis",
+        }
+        for original,expected in cases.items():
+            self.assertEqual(m.abbreviate_road_name(original),expected)
+        data=m.Map()
+        data.add(m.LOCAL,"Example Crescent",[(-27,0),(27,0)])
+        # Shortening this name makes the road eligible for a label.
+        rows=parse(m.compile_map(data,0,0,800,800,578,"X11F"),800,578)
+        self.assertTrue(any(r[0]=="styled" and r[3]==b"Example Cres" for r in rows))
+        self.assertEqual(data.features[0][1],"Example Crescent")
+
+    def test_dense_way_labels(self):
+        data=m.Map()
+        # Each source segment is far too short to fit the road name.
+        for i in range(20):
+            x=-400+i*10
+            data.add(m.LOCAL,"Fragment Street",[(x,100+i%2),(x+10,100+(i+1)%2)])
+        data.add(m.MAIN,"Long Avenue",[(-650,-100),(650,-100)])
+        rows=parse(m.compile_map(data,0,0,1400,1400,700,"X11F"),1400,700)
+        self.assertEqual(sum(r[0]=="styled" and r[3]==b"Fragment St" for r in rows),1)
+        self.assertGreaterEqual(sum(r[0]=="styled" and r[3]==b"Long Ave" for r in rows),2)
+        self.assertEqual(sum(r[0]==m.LOCAL for r in rows),20)
+        # The existing Apple II bitmap protocol also gains short-fragment labels.
+        rows=parse(m.compile_map(data,0,0,1000,560,184,"DHGRR"),560,184)
+        self.assertTrue(any(r[0]=="bitmap" and r[1]==m.LOCAL for r in rows))
 
     def test_dhgr_rotated_and_continuity(self):
         data=m.Map()
@@ -394,7 +437,7 @@ class TestMap(unittest.TestCase):
                         self.assertEqual(f.readline(),b"43750000 -79580000 500 Test Cafe, Toronto Canada\n")
                 self.assertEqual(len(seen),1)
                 self.assertEqual(seen[0][1]["countrycodes"],["ca"])
-                self.assertIn("RetroMap/0.17",seen[0][2])
+                self.assertIn("RetroMap/0.18.1",seen[0][2])
                 self.assertIn("FOUND 0",subprocess.check_output(cmd+["Missing"],text=True))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as sock:
                     sock.sendall(b"A2FIND Missing\n")
@@ -485,7 +528,7 @@ class TestMap(unittest.TestCase):
                 original=subprocess.check_output([os.path.join(HERE,"mapdump"),"-p",str(port),"-s","1000"],text=True)
                 hidden=subprocess.check_output([os.path.join(HERE,"mapdump"),"-p",str(port),"-s","1000","--hide","57"],text=True)
                 self.assertEqual(original.splitlines()[0],hidden.splitlines()[0])
-                self.assertIn("Visible: 0/2 polylines, 0/4 vertices, 0/1 labels",hidden)
+                self.assertIn("Visible: 0/2 polylines, 0/4 vertices, 0/2 labels",hidden)
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as s:
                     s.sendall(b"MAP 43.75 -79.58 1000 800 578 X11\n")
                     f=s.makefile("rb")
