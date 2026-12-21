@@ -1,4 +1,4 @@
-# RetroMap 0.18.1 (compact road labels)
+# RetroMap 0.18.2 (legacy route compatibility)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -23,6 +23,9 @@ Components:
 
 ## Quick start (synthetic map)
 
+Version 0.18.2 avoids C99 round() in the X11 route request, validates
+coordinates before conversion and logs outgoing ROUTE commands to stderr.
+The 0.18.1 server and caches are unchanged.
 Version 0.18.1 abbreviates common English road suffixes and directional
 suffixes in map labels (e.g. Finch Avenue West becomes Finch Ave W). This
 is server-side only; stored names, search and directions are unchanged.

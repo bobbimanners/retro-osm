@@ -374,14 +374,34 @@ static int reverse_place(double a,double b,char *address,size_t size)
 }
 
 struct route_reply { long id, metres, seconds, lat, lon, span; };
+/* C89-compatible rounding: old libc math headers may not declare round().
+ * Call only after range validation; microdegrees fit in a 32-bit long. */
+static long microdegrees(double degrees,long limit)
+{
+    double scaled=degrees*1000000.0;
+    long n=(long)(scaled<0.0?scaled-0.5:scaled+0.5);
+    if(n>limit) return limit;
+    if(n<-limit) return -limit;
+    return n;
+}
 static int plan_route(int shortest,double a,double b,double c,double d,struct route_reply *r)
 {
     int fd;
     char cmd[160],line[256];
+    /* Check doubles before casting (including NaN/Inf). The server's latitude
+     * bound in integer microdegrees is fractionally smaller than MAXLAT. */
+    if(!(a>=-MAXLAT && a<=MAXLAT && c>=-MAXLAT && c<=MAXLAT &&
+         b>=-180.0 && b<=180.0 && d>=-180.0 && d<=180.0)) {
+        fprintf(stderr,"Invalid local route coordinates: %.8f %.8f to %.8f %.8f\n",a,b,c,d);
+        fail("Invalid local route coordinates"); return 0;
+    }
+    snprintf(cmd,sizeof cmd,"ROUTE %s %ld %ld %ld %ld\n",shortest?"shortest":"fastest",
+        microdegrees(a,85051128L),microdegrees(b,180000000L),
+        microdegrees(c,85051128L),microdegrees(d,180000000L));
+    fprintf(stderr,"Route request: %s",cmd);
+    fflush(stderr);
     fd=connect_server(60);
     if(fd<0) return 0;
-    snprintf(cmd,sizeof cmd,"ROUTE %s %ld %ld %ld %ld\n",shortest?"shortest":"fastest",
-        (long)round(a*1e6),(long)round(b*1e6),(long)round(c*1e6),(long)round(d*1e6));
     if(!send_all(fd,cmd,strlen(cmd)) || !read_line(fd,line,sizeof line)) {
         fail("Route calculation did not reply"); close_server(fd); return 0;
     }
@@ -1016,7 +1036,7 @@ static int gui(void)
     for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
-    XStoreName(dpy,win,"RetroMap 0.18");
+    XStoreName(dpy,win,"RetroMap 0.18.2");
     memset(&hints,0,sizeof hints);
     hints.flags=PMinSize|PMaxSize; hints.min_width=160; hints.min_height=120;
     hints.max_width=4096; hints.max_height=4096+FOOTER;

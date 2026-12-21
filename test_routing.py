@@ -210,6 +210,37 @@ class TestRouting(unittest.TestCase):
             self.assertIsNone(c.graph)
             self.assertEqual(list(c.features),list(a.features))
 
+    def test_client_route_wire_coordinates(self):
+        cases=[
+            (["43.7333636","-79.6011856","49.7662154","-94.4893534"],
+             b"ROUTE fastest 43733364 -79601186 49766215 -94489353\n"),
+            (["85.05112878","180","-85.05112878","-180"],
+             b"ROUTE fastest 85051128 180000000 -85051128 -180000000\n"),
+            (["-0.0000006","0.0000006","-0.0000004","0.0000004"],
+             b"ROUTE fastest -1 1 0 0\n"),
+        ]
+        for coords,expected in cases:
+            with socket.socket() as server:
+                server.bind(("127.0.0.1",0))
+                server.listen(1)
+                server.settimeout(5)
+                proc=subprocess.Popen(["./mapdump","-p",str(server.getsockname()[1]),
+                    "--route","fastest"]+coords,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                try:
+                    with server.accept()[0] as conn:
+                        conn.settimeout(5)
+                        with conn.makefile("rb") as f:
+                            self.assertEqual(f.readline(),expected)
+                        conn.sendall(b"ROUTED 1 1000 60 0 0 750\n")
+                    out,err=proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode,0,err)
+                    self.assertTrue(out.startswith(b"ROUTED "))
+                    self.assertIn(expected,err)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
     def test_protocol(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
