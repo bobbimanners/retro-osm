@@ -16,6 +16,7 @@ test: mapdump
 	python3 test_map.py
 	python3 test_routing.py
 	python3 test_aircraft.py
+	python3 test_elevation.py
 	$(MAKE) -C apple2 test
 
 clean:

@@ -1,4 +1,4 @@
-# RetroMap 0.20.1 (independent aeroway source)
+# RetroMap 0.22 (hill shading)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -20,6 +20,74 @@ Components:
   <img src="Images/apple2_screenshot1.jpeg" alt="Apple //e Screenshot 1" width="45%">
   <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
 </p>
+
+## 0.22: shaded relief
+
+Press **Y** to toggle hill shading (enables elevation if it was off); **Z**
+still toggles the entire elevation layer. To start with shaded relief:
+
+    ./retromap -h localhost -c 43.75 -79.58 -s 12000 --hillshade
+
+Restart the updated map server using the same DEM and arguments as before.
+There is no need to rebuild the OSM cache. The server computes the terrain
+normal from neighbouring DEM heights in ground metres, with simulated
+northwest sunlight at 45 degrees and 4x vertical exaggeration. A one-cell
+halo avoids false shading at viewport edges; missing DEM cells stay blank.
+
+The independent ELEV2 request has the same parameters as ELEV and replies
+with `ELEV2 nx ny base step bands flag levels` followed by nx*ny bytes.
+Each byte is band*levels+shade (255 is nodata), with seven shade levels
+and neutral at level 3. The original ELEV1 protocol is unchanged.
+The client uses at most 84 terrain colours, preserves the original neutral
+tints, and batches runs by colour with XFillRectangles. No additional
+client-side floating point terrain calculations or DEM download are needed.
+
+## 0.21: elevation colours in the X11 map
+
+Use the same local DEM already configured for RetroView (server `--dem`).
+The X11 client supports **Z** to toggle an elevation colour background, or
+`--elevation` to start with the layer enabled:
+
+    ./retromap -h localhost -c 43.75 -79.58 -s 6000 --elevation
+
+Roads, labels, runways and the other feature layers remain above the
+elevation colours; all their existing controls work. No cache rebuild is
+needed. The legend gives the elevation-band bounds in metres, band width
+and DEM coverage. Greens indicate lower terrain, ochres/browns higher
+terrain **within the current viewport**. The scale adjusts to each view
+(5m minimum bands, up to 12 bands); identical colours are not necessarily
+the same absolute height on different views.
+
+An uncovered area stays the normal map background. If the server has no DEM
+or does not support ELEV, the normal map still renders with an error legend.
+The diagnostic `--elevation --dump` prints grid dimensions and coverage,
+and reports an error exit status on a failed elevation request.
+
+The elevation layer is an independent server request, so existing MAP
+profiles, route/aircraft operations, older clients and the Apple II are
+unchanged. The raster is resampled to at most 200 x 200 cells (one byte per
+cell), nominally one cell per 4x4 screen pixels. Rectangles are joined into
+horizontal runs and sent to Xlib in same-colour batches; elevation data is
+cached for the current view so layer visibility toggles don't require
+re-downloading the raster. Press R to retry a failed request.
+
+Protocol (one TCP connection):
+
+    ELEV latitude longitude horizontal_span_metres pixel_width pixel_height
+
+Server reply `ELEV1 nx ny base step bands flag\n` followed by exactly
+nx*ny bytes, row-major north to south, west to east. Pixel indexes 0 through
+bands-1 indicate [base+i*step, base+(i+1)*step) metres. 255 indicates no
+data. The flag is 1 for a real DEM and 2 for synthetic terrain. Maximum
+200x200, 12 bands. Errors return `ERR description\n` as usual.
+
+Test without a local DEM:
+
+    python3 mapserver.py --demo --demo-terrain
+    ./retromap --elevation
+
+`python3 test_elevation.py` tests quantization, view alignment, a real
+synthetic GeoTIFF (when rasterio is installed) and the headless TCP client.
 
 ## 0.20: aeroways and terrain scenery
 

@@ -1265,6 +1265,13 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith((b"ELEV ",b"ELEV2 ")):
+                import elevation
+                cmd,lat,lon,span,w,h=line.decode("ascii").split()
+                reply=elevation.compile_elevation(float(lat),float(lon),float(span),int(w),int(h),
+                                                  getattr(self.server,"dem",None),hillshade=cmd=="ELEV2")
+                if not self.disconnected(): self.wfile.write(reply)
+                return
             if line.startswith(b"SCENE "):
                 import scenery
                 _,lat,lon,span,grid=line.decode("ascii").split()
@@ -1378,13 +1385,13 @@ class Server(socketserver.TCPServer):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    p=argparse.ArgumentParser(description="RetroMap 0.22: 2D map and elevation scenery server")
     p.add_argument("file",nargs="?",help="node-first .osm XML or regional .osm.pbf (requires osmium CLI)")
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
     p.add_argument("--routing",action="store_true",help="Build offline experimental car routing graph")
     p.add_argument("--cache",help="SQLite map and graph cache (optional; invalidated by source changes)")
     p.add_argument("--aero-source",help="Optional separate OSM PBF/XML source for aeroways; base map/routing cache unaffected")
-    p.add_argument("--dem",help="Local elevation GeoTIFF or VRT (metres; SCENE only)")
+    p.add_argument("--dem",help="Local elevation GeoTIFF or VRT (metres; SCENE and ELEV)")
     p.add_argument("--demo-terrain",action="store_true",help="Synthetic hills with --demo")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
@@ -1436,7 +1443,7 @@ def main():
         print("Aircraft overlay: "+("OpenSky (on demand)" if args.opensky else "synthetic" if args.aircraft_demo else "disabled"),flush=True)
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.20.1 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.22 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

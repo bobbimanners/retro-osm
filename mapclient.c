@@ -27,6 +27,12 @@
 #define MAPMAX (4UL*1024*1024)
 #define MAXLAT 85.05112878
 #define FOOTER 84
+#define ELEVGRID 200
+#define ELEVBANDS 12
+#define ELEVSHADES 7
+#define ELEVNEUTRAL 3
+#define ELEVTINTS (ELEVBANDS*ELEVSHADES)
+#define ELEVBATCH 64
 #define ALL_STYLES 0x77feU
 #define SHOWN(k) ((k)==11 || (visible & (1U<<(k))))
 
@@ -49,6 +55,10 @@ static struct result results[FINDMAX];
 static int result_count;
 static unsigned int visible=ALL_STYLES;
 static int labels_on=1;
+static int elevation_on=0,hillshade_on=0;
+static unsigned char terrain_grid[ELEVGRID*ELEVGRID];
+static int terrain_nx,terrain_ny,terrain_base,terrain_step,terrain_bands,terrain_flag,terrain_valid,terrain_levels;
+static char terrain_error[256];
 static int uppercase_labels=0;
 static int aircraft_on=0;
 static int air_poll=5,air_predict=1;
@@ -64,7 +74,7 @@ struct view {
     int width,height;
     const char *profile;
     unsigned int visible;
-    int labels_on,marker_on;
+    int labels_on,marker_on,elevation_on,hillshade_on;
     long route_id;
     double marker_lat,marker_lon;
 };
@@ -616,6 +626,52 @@ bad:
     return 0;
 }
 
+/* Optional independent elevation raster. It never changes the MAP
+ * display-list protocol, and a missing DEM leaves the normal map usable. */
+static int request_elevation(void)
+{
+    int fd,nx,ny,base,step,bands,flag,i,n,valid=0,levels=1;
+    char cmd[200],head[256];
+    terrain_nx=terrain_ny=terrain_valid=0;
+    terrain_error[0]=0;
+    fd=connect_server(map_timeout);
+    if(fd<0) {
+        snprintf(terrain_error,sizeof terrain_error,"%s",error_text);
+        return 0;
+    }
+    snprintf(cmd,sizeof cmd,"%s %.8f %.8f %.2f %d %d\n",hillshade_on?"ELEV2":"ELEV",lat,lon,span,width,height);
+    if(!send_all(fd,cmd,strlen(cmd))||!read_line(fd,head,sizeof head)) {
+        snprintf(terrain_error,sizeof terrain_error,"No elevation response");goto bad;
+    }
+    if(hillshade_on ?
+       sscanf(head,"ELEV2 %d %d %d %d %d %d %d",&nx,&ny,&base,&step,&bands,&flag,&levels)!=7 :
+       sscanf(head,"ELEV1 %d %d %d %d %d %d",&nx,&ny,&base,&step,&bands,&flag)!=6) {
+        snprintf(terrain_error,sizeof terrain_error,"%.240s",head);goto bad;
+    }
+    if(nx<1||nx>ELEVGRID||ny<1||ny>ELEVGRID||base< -17000||base>12000||
+        step<1||step>5000||bands<1||bands>ELEVBANDS||levels!=(hillshade_on?ELEVSHADES:1)||(flag!=1&&flag!=2)) {
+        snprintf(terrain_error,sizeof terrain_error,"Invalid elevation header");goto bad;
+    }
+    n=nx*ny;
+    if(!read_all(fd,terrain_grid,(size_t)n)) {
+        snprintf(terrain_error,sizeof terrain_error,"Incomplete elevation raster");goto bad;
+    }
+    for(i=0;i<n;i++) {
+        if(terrain_grid[i]==255)continue;
+        if(terrain_grid[i]>=bands*levels) {
+            snprintf(terrain_error,sizeof terrain_error,"Invalid elevation colour index");goto bad;
+        }
+        valid++;
+    }
+    if(!valid) { snprintf(terrain_error,sizeof terrain_error,"No elevation coverage");goto bad; }
+    terrain_nx=nx;terrain_ny=ny;terrain_base=base;terrain_step=step;
+    terrain_bands=bands;terrain_flag=flag;terrain_valid=valid;terrain_levels=levels;
+    close_server(fd);
+    return 1;
+bad:
+    close_server(fd);return 0;
+}
+
 #ifndef HEADLESS
 static Display *dpy;
 static Window win;
@@ -650,6 +706,7 @@ static struct completion done;
 static int has_done;
 static XFontStruct *font,*mapfont;
 static unsigned long palette[15],background,ink,statusbg,white;
+static unsigned long terrain_palette[ELEVTINTS];
 static Atom wmdelete;
 static int search_mode,selected,marker_on;
 static double marker_lat,marker_lon;
@@ -663,6 +720,75 @@ static unsigned long color(const char *name,unsigned long fallback)
     XColor a,b;
     if(XAllocNamedColor(dpy,DefaultColormap(dpy,DefaultScreen(dpy)),name,&a,&b)) return a.pixel;
     return fallback;
+}
+static int tint_index(int band)
+{
+    if(terrain_bands<=1)return 0;
+    return (band*(ELEVBANDS-1)+(terrain_bands-1)/2)/(terrain_bands-1);
+}
+/* Coalesce horizontal runs and batch same-colour rectangles. On an 8-bit
+ * 486 X server this avoids XImage uploads and thousands of GC switches. */
+static void draw_elevation(void)
+{
+    XRectangle rect[ELEVTINTS][ELEVBATCH];
+    int counts[ELEVTINTS]={0};
+    int i,j,k,end,x0,x1,y0,y1,b;
+    XRectangle *r;
+    if(!terrain_nx||!terrain_ny)return;
+    for(j=0;j<terrain_ny;j++) {
+        if((j&15)==0&&cancelled())return;
+        y0=j*height/terrain_ny;y1=(j+1)*height/terrain_ny;
+        for(i=0;i<terrain_nx;i=end) {
+            b=terrain_grid[j*terrain_nx+i];end=i+1;
+            while(end<terrain_nx&&terrain_grid[j*terrain_nx+end]==b)end++;
+            if(b==255)continue;
+            x0=i*width/terrain_nx;x1=end*width/terrain_nx;
+            if(x1<=x0||y1<=y0)continue;
+            k=tint_index(b/terrain_levels)*ELEVSHADES+(terrain_levels==1?ELEVNEUTRAL:b%terrain_levels);r=&rect[k][counts[k]++];
+            r->x=(short)x0;r->y=(short)y0;
+            r->width=(unsigned short)(x1-x0);r->height=(unsigned short)(y1-y0);
+            if(counts[k]==ELEVBATCH) {
+                XSetForeground(dpy,render_gc,terrain_palette[k]);
+                XFillRectangles(dpy,render_target,render_gc,rect[k],counts[k]);
+                counts[k]=0;
+            }
+        }
+    }
+    for(k=0;k<ELEVTINTS;k++) if(counts[k]) {
+        XSetForeground(dpy,render_gc,terrain_palette[k]);
+        XFillRectangles(dpy,render_target,render_gc,rect[k],counts[k]);
+    }
+}
+static void draw_elevation_legend(void)
+{
+    char text[160];
+    int w,x=6,y=height-43,i,a,b,coverage;
+    if(width<180||height<60)return;
+    w=width-12;if(w>350)w=350;
+    XSetForeground(dpy,render_gc,background);
+    XFillRectangle(dpy,render_target,render_gc,x,y,(unsigned int)w,37);
+    XSetForeground(dpy,render_gc,ink);
+    XDrawRectangle(dpy,render_target,render_gc,x,y,(unsigned int)w-1,36);
+    if(font)XSetFont(dpy,render_gc,font->fid);
+    if(!terrain_nx) {
+        XDrawString(dpy,render_target,render_gc,x+5,y+13,"Elevation unavailable",21);
+        snprintf(text,sizeof text,"%.145s",terrain_error);
+        i=(w-10)/(font&&font->max_bounds.width>0?font->max_bounds.width:6);
+        if(i>(int)strlen(text))i=(int)strlen(text);
+        XDrawString(dpy,render_target,render_gc,x+5,y+28,text,i);
+        return;
+    }
+    coverage=100*terrain_valid/(terrain_nx*terrain_ny);
+    snprintf(text,sizeof text,"%s%s %d..%d m | %dm bands | %d%%",
+             terrain_flag==2?"DEMO":"DEM",terrain_levels>1?"+shade":"",terrain_base,terrain_base+terrain_step*terrain_bands,terrain_step,coverage);
+    i=(w-10)/(font&&font->max_bounds.width>0?font->max_bounds.width:6);
+    if(i>(int)strlen(text))i=(int)strlen(text);
+    XDrawString(dpy,render_target,render_gc,x+5,y+13,text,i);
+    for(i=0;i<terrain_bands;i++){
+        a=x+5+i*(w-10)/terrain_bands;b=x+5+(i+1)*(w-10)/terrain_bands;
+        XSetForeground(dpy,render_gc,terrain_palette[tint_index(i)*ELEVSHADES+ELEVNEUTRAL]);
+        XFillRectangle(dpy,render_target,render_gc,a,y+20,(unsigned int)(b-a),11);
+    }
 }
 static void draw_line(int style,const unsigned char *p,int n)
 {
@@ -696,7 +822,8 @@ static void draw_text(int x,int y,const unsigned char *p,int n)
     p=label_case(p,n,upper);
     XSetForeground(dpy,render_gc,ink);
     XSetBackground(dpy,render_gc,background);
-    XDrawImageString(dpy,render_target,render_gc,x,y,(const char *)p,n);
+    if(elevation_on&&terrain_nx) XDrawString(dpy,render_target,render_gc,x,y,(const char *)p,n);
+    else XDrawImageString(dpy,render_target,render_gc,x,y,(const char *)p,n);
 }
 /* Draw the X core font into a 1-bit pixmap, retrieve the pixels, rotate
  * in software, and paint only the set pixels through an X clip mask. */
@@ -943,12 +1070,14 @@ static Pixmap render_frame(void)
         (unsigned int)DefaultDepth(dpy,DefaultScreen(dpy)));
     XSetForeground(dpy,render_gc,background);
     XFillRectangle(dpy,render_target,render_gc,0,0,(unsigned int)width,(unsigned int)height);
+    if(payload && elevation_on && terrain_nx)draw_elevation();
     if(mapfont) XSetFont(dpy,render_gc,mapfont->fid);
     if(payload && !decode(payload,payload_len,1)) {
         XFreePixmap(dpy,render_target); return None;
     }
     if(cancelled()) { XFreePixmap(dpy,render_target); return None; }
     draw_marker();
+    if(payload&&elevation_on)draw_elevation_legend();
     XSync(dpy,False);
     gettimeofday(&finish,NULL);
     ms=(finish.tv_sec-start.tv_sec)*1000.0+(finish.tv_usec-start.tv_usec)/1000.0;
@@ -968,7 +1097,9 @@ static Pixmap render_frame(void)
         strcat(legend,item);
     }
     strcat(legend,labels_on?"B:labels+ ":"B:labels- ");
-    strcat(legend,(visible&0x7000U)?"N:aero+":"N:aero-");
+    strcat(legend,(visible&0x7000U)?"N:aero+ ":"N:aero- ");
+    strcat(legend,elevation_on?"Z:elev+ ":"Z:elev- ");
+    strcat(legend,hillshade_on?"Y:shade+":"Y:shade-");
     if(font) XSetFont(dpy,render_gc,font->fid);
     XSetForeground(dpy,render_gc,statusbg);
     XFillRectangle(dpy,render_target,render_gc,0,height,(unsigned int)width,FOOTER);
@@ -982,7 +1113,7 @@ static Pixmap render_frame(void)
 static void set_render_view(const struct view *v)
 {
     lat=v->lat; lon=v->lon; span=v->span; width=v->width; height=v->height;
-    profile=v->profile; visible=v->visible; labels_on=v->labels_on; route_id=v->route_id;
+    profile=v->profile; visible=v->visible; labels_on=v->labels_on; route_id=v->route_id; elevation_on=v->elevation_on; hillshade_on=v->hillshade_on;
     marker_on=v->marker_on; marker_lat=v->marker_lat; marker_lon=v->marker_lon;
 }
 static int same_map(const struct view *a,const struct view *b)
@@ -994,11 +1125,12 @@ static void *worker(void *unused)
 {
     struct job j;
     struct completion c;
-    struct view cached;
-    int cache_valid=0;
+    struct view cached,elev_cached;
+    int cache_valid=0,elev_attempted=0;
     Pixmap stale;
     (void)unused;
     memset(&cached,0,sizeof cached);
+    memset(&elev_cached,0,sizeof elev_cached);
     for(;;) {
         pthread_mutex_lock(&work_lock);
         while(!pending && !stopping) pthread_cond_wait(&work_cond,&work_lock);
@@ -1011,6 +1143,12 @@ static void *worker(void *unused)
             if(j.force || !cache_valid || !same_map(&cached,&j.view)) {
                 cache_valid=request(j.view.profile);
                 if(cache_valid) cached=j.view;
+            }
+            if(!cancelled()&&cache_valid&&j.view.elevation_on&&
+               (j.force||!elev_attempted||!same_map(&elev_cached,&j.view)||elev_cached.hillshade_on!=j.view.hillshade_on)) {
+                request_elevation();
+                if(!cancelled()) { elev_cached=j.view;elev_attempted=1; }
+                else elev_attempted=0;
             }
             if(!cancelled()) c.pixmap=render_frame();
         } else if(j.kind==JOB_FIND) {
@@ -1249,7 +1387,7 @@ static int gui(void)
     int xfd,fdmax;
     struct timeval poll_wait;
     ui.lat=lat; ui.lon=lon; ui.span=span; ui.width=width; ui.height=height;
-    ui.profile=profile; ui.visible=visible; ui.labels_on=labels_on; ui.route_id=route_id;
+    ui.profile=profile; ui.visible=visible; ui.labels_on=labels_on; ui.route_id=route_id; ui.elevation_on=elevation_on; ui.hillshade_on=hillshade_on;
     if(!XInitThreads()) { fprintf(stderr,"Xlib thread support unavailable\n"); return 1; }
     dpy=XOpenDisplay(NULL);
     if(!dpy) { fprintf(stderr,"Cannot open X display\n"); return 1; }
@@ -1263,6 +1401,28 @@ static int gui(void)
     air_stale_color=color("#777777",ink);
     air_display.age=-1;
     for(i=1;i<=14;i++) palette[i]=color(colors[i],ink);
+    {
+        static const char *tints[ELEVBANDS]={"#c4e1b8","#b3d49f","#a5c88f","#b7d49a",
+            "#d1dea6","#e0e3af","#eee1ad","#ead2a2","#e4c29b","#d6ad8e","#c79a85","#b98b79"};
+        int shade,k;
+        unsigned int rgb[3],v[3];
+        char name[16];
+        /* Allocate neutral colours first, then the 72 variants. If the
+         * colormap is full, retain the original elevation tint. */
+        for(i=0;i<ELEVBANDS;i++)
+            terrain_palette[i*ELEVSHADES+ELEVNEUTRAL]=color(tints[i],background);
+        for(i=0;i<ELEVBANDS;i++) {
+            sscanf(tints[i],"#%2x%2x%2x",&rgb[0],&rgb[1],&rgb[2]);
+            for(shade=0;shade<ELEVSHADES;shade++) {
+                if(shade==ELEVNEUTRAL)continue;
+                for(k=0;k<3;k++)
+                    v[k]=shade<ELEVNEUTRAL?rgb[k]*(100-8*(ELEVNEUTRAL-shade))/100:
+                        rgb[k]+(255-rgb[k])*8*(shade-ELEVNEUTRAL)/100;
+                snprintf(name,sizeof name,"#%02x%02x%02x",v[0],v[1],v[2]);
+                terrain_palette[i*ELEVSHADES+shade]=color(name,terrain_palette[i*ELEVSHADES+ELEVNEUTRAL]);
+            }
+        }
+    }
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
     XStoreName(dpy,win,"RetroMap 0.19.2");
@@ -1287,6 +1447,7 @@ static int gui(void)
     if(pthread_create(&thread,NULL,worker,NULL)!=0) { fprintf(stderr,"Cannot start render worker\n"); return 1; }
     xfd=ConnectionNumber(dpy); fdmax=xfd>wakepipe[0]?xfd:wakepipe[0];
     XSelectInput(dpy,win,ExposureMask|KeyPressMask|StructureNotifyMask|ButtonPressMask|ButtonReleaseMask);
+    XStoreName(dpy,win,"RetroMap 0.22");
     XMapWindow(dpy,win);
     refresh();
     while(!quit) {
@@ -1345,6 +1506,11 @@ static int gui(void)
             }
             else if(key==XK_e) { air_predict=!air_predict; expose(); }
             else if(key==XK_n) { ui.visible^=0x7000U; redraw(); }
+            else if(key==XK_z) { ui.elevation_on=!ui.elevation_on; redraw(); }
+            else if(key==XK_y) {
+                ui.hillshade_on=!ui.elevation_on||!ui.hillshade_on;
+                ui.elevation_on=1; redraw();
+            }
             else if(key==XK_b) { ui.labels_on=!ui.labels_on; redraw(); }
             else if(key==XK_a) { ui.visible=ALL_STYLES; ui.labels_on=1; redraw(); }
             else if(key==XK_space) redraw();
@@ -1433,7 +1599,7 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--aircraft] [--air-dump] [--air-poll seconds] [--no-air-predict] [--flat] [--no-aeroway] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--elevation] [--hillshade] [--aircraft] [--air-dump] [--air-poll seconds] [--no-air-predict] [--flat] [--no-aeroway] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
 }
 int main(int argc,char **argv)
 {
@@ -1463,6 +1629,8 @@ int main(int argc,char **argv)
             map_timeout=(int)n;
         }
         else if(!strcmp(argv[i],"--dump")) dump=1;
+        else if(!strcmp(argv[i],"--elevation")) elevation_on=1;
+        else if(!strcmp(argv[i],"--hillshade")) elevation_on=hillshade_on=1;
         else if(!strcmp(argv[i],"--aircraft")) aircraft_on=1;
         else if(!strcmp(argv[i],"--air-dump")) air_dump=1;
         else if(!strcmp(argv[i],"--air-poll") && i+1<argc) {
@@ -1549,6 +1717,13 @@ int main(int argc,char **argv)
             shown_lines,lines,shown_vertices,vertices,shown_labels,labels);
         for(i=1;i<=14;i++) if(class_lines[i])
             printf("  %2d %-9s %s %lu lines, %lu vertices\n",i,class_names[i],SHOWN(i)?"on ":"off",class_lines[i],class_vertices[i]);
+        if(elevation_on) {
+            if(!request_elevation()) { fprintf(stderr,"Elevation: %s\n",terrain_error);free(payload);return 1; }
+            printf("Elevation: %dx%d, %d..%d m, %d m bands, %d/%d cells covered%s\n",
+                   terrain_nx,terrain_ny,terrain_base,terrain_base+terrain_step*terrain_bands,
+                   terrain_step,terrain_valid,terrain_nx*terrain_ny,terrain_flag==2?" (demo)":"");
+            if(terrain_levels>1)printf("Hill shade: %d levels, NW illumination\n",terrain_levels);
+        }
         free(payload);
         return 0;
     }
