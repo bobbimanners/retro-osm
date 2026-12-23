@@ -27,7 +27,7 @@
 #define MAPMAX (4UL*1024*1024)
 #define MAXLAT 85.05112878
 #define FOOTER 84
-#define ALL_STYLES 0x7feU
+#define ALL_STYLES 0x77feU
 #define SHOWN(k) ((k)==11 || (visible & (1U<<(k))))
 
 static const char *host="127.0.0.1";
@@ -41,7 +41,7 @@ static size_t payload_len;
 static unsigned long lines,vertices,labels,rotated;
 static int payload_version;
 static long route_id;
-static const char *profile="X11F";
+static const char *profile="X11A";
 #define FINDMAX 5
 #define QUERYMAX 240
 struct result { double lat,lon,span; char name[241]; };
@@ -53,8 +53,8 @@ static int uppercase_labels=0;
 static int aircraft_on=0;
 static int air_poll=5,air_predict=1;
 static unsigned long shown_lines,shown_vertices,shown_labels;
-static unsigned long class_lines[12],class_vertices[12];
-static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking","route"};
+static unsigned long class_lines[15],class_vertices[15];
+static const char *class_names[]={"","parks","water","paths","rail","local","tertiary","main","motorway","service","parking","route","runway","taxiway","apron"};
 
 /* A single worker owns the network socket, decoder state and render target.
  * The event thread owns the displayed frame and its own X GC. */
@@ -117,6 +117,7 @@ static int hide_keys(const char *keys)
     for(;*keys;keys++) {
         if(*keys>='1' && *keys<='9') visible &= ~(1U<<(*keys-'0'));
         else if(*keys=='0') visible &= ~(1U<<10);
+        else if(*keys=='n'||*keys=='N') visible &= ~0x7000U;
         else if(*keys=='b' || *keys=='B') labels_on=0;
         else if(*keys!=',') return 0;
     }
@@ -236,7 +237,7 @@ static int decode(const unsigned char *p,size_t size,int paint)
         if(op==1) {
             if(size-at<2) return 0;
             style=p[at++]; n=p[at++];
-            if(style<1 || style>(payload_version>=4?11:payload_version>=3?10:8) || n<2 || size-at<(size_t)n*4) return 0;
+            if(style<1 || style>(payload_version>=5?14:payload_version>=4?11:payload_version>=3?10:8) || n<2 || size-at<(size_t)n*4) return 0;
             for(i=0;i<n;i++)
                 if(u16(p+at+i*4)>=width || u16(p+at+i*4+2)>=height) return 0;
             class_lines[style]++;
@@ -593,7 +594,11 @@ static int request(const char *profile)
     else snprintf(command,sizeof command,"MAP %.8f %.8f %.2f %d %d %s\n",lat,lon,span,width,height,profile);
     if(!send_all(fd,command,strlen(command))) { fail("Send failed"); goto bad; }
     if(!read_line(fd,head,sizeof head)) { map_read_error("reply"); goto bad; }
-    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>4)) {
+    if(sscanf(head,"OK %d %lu",&version,&amount)!=2 || (version<1 || version>5)) {
+        if ((!strcmp(profile,"X11A") || !strcmp(profile,"X11AL")) && !strncmp(head,"ERR expected MAP",16)) {
+            close_server(fd);
+            return request(!strcmp(profile,"X11A")?"X11F":"X11FL");
+        }
         fail(head); goto bad;
     }
     if(amount<1 || amount>MAPMAX) { fail("Map reply exceeds valid payload size"); goto bad; }
@@ -644,14 +649,14 @@ struct completion {
 static struct completion done;
 static int has_done;
 static XFontStruct *font,*mapfont;
-static unsigned long palette[12],background,ink,statusbg,white;
+static unsigned long palette[15],background,ink,statusbg,white;
 static Atom wmdelete;
 static int search_mode,selected,marker_on;
 static double marker_lat,marker_lon;
 static unsigned long marker_color;
 static char query[QUERYMAX+1],search_message[256];
-static const char *colors[]={"#fbf8ed","#83a965","#6aadd5","#9a967f","#7a7470","#bcb4a4","#cba24e","#d58a45","#bc6446","#c8c1b4","#d6cfc2","#7137c9"};
-static int widths[]={0,1,2,1,1,2,3,4,5,1,1,7};
+static const char *colors[]={"#fbf8ed","#83a965","#6aadd5","#9a967f","#7a7470","#bcb4a4","#cba24e","#d58a45","#bc6446","#c8c1b4","#d6cfc2","#7137c9","#50545c","#86817b","#a5a4a0"};
+static int widths[]={0,1,2,1,1,2,3,4,5,1,1,7,7,3,1};
 
 static unsigned long color(const char *name,unsigned long fallback)
 {
@@ -662,14 +667,20 @@ static unsigned long color(const char *name,unsigned long fallback)
 static void draw_line(int style,const unsigned char *p,int n)
 {
     XPoint points[255];
-    int i,ls;
+    int i,ls,lw;
     for(i=0;i<n;i++) {
         points[i].x=(short)u16(p+i*4);
         points[i].y=(short)u16(p+i*4+2);
     }
     ls=(style==3 || style==4)?LineOnOffDash:LineSolid;
     XSetForeground(dpy,render_gc,palette[style]);
-    XSetLineAttributes(dpy,render_gc,widths[style],ls,CapRound,JoinRound);
+    lw=widths[style];
+    if(style==12||style==13) {
+        lw=(int)((style==12?45.0:18.0)*width/span+0.5);
+        if(lw<1)lw=1;
+        if(lw>32)lw=32;
+    }
+    XSetLineAttributes(dpy,render_gc,lw,ls,CapRound,JoinRound);
     XDrawLines(dpy,render_target,render_gc,points,n,CoordModeOrigin);
 }
 static const unsigned char *label_case(const unsigned char *p,int n,unsigned char *tmp)
@@ -956,7 +967,8 @@ static Pixmap render_frame(void)
         snprintf(item,sizeof item,"%d:%s%s ",i%10,short_names[i],SHOWN(i)?"+":"-");
         strcat(legend,item);
     }
-    strcat(legend,labels_on?"B:labels+":"B:labels-");
+    strcat(legend,labels_on?"B:labels+ ":"B:labels- ");
+    strcat(legend,(visible&0x7000U)?"N:aero+":"N:aero-");
     if(font) XSetFont(dpy,render_gc,font->fid);
     XSetForeground(dpy,render_gc,statusbg);
     XFillRectangle(dpy,render_target,render_gc,0,height,(unsigned int)width,FOOTER);
@@ -1250,7 +1262,7 @@ static int gui(void)
     air_estimate_color=color("#087b82",ink);
     air_stale_color=color("#777777",ink);
     air_display.age=-1;
-    for(i=1;i<=11;i++) palette[i]=color(colors[i],ink);
+    for(i=1;i<=14;i++) palette[i]=color(colors[i],ink);
     win=XCreateSimpleWindow(dpy,RootWindow(dpy,screen),20,20,(unsigned int)ui.width,
         (unsigned int)(ui.height+FOOTER),0,ink,background);
     XStoreName(dpy,win,"RetroMap 0.19.2");
@@ -1332,11 +1344,14 @@ static int gui(void)
                 air_due=0; expose();
             }
             else if(key==XK_e) { air_predict=!air_predict; expose(); }
+            else if(key==XK_n) { ui.visible^=0x7000U; redraw(); }
             else if(key==XK_b) { ui.labels_on=!ui.labels_on; redraw(); }
             else if(key==XK_a) { ui.visible=ALL_STYLES; ui.labels_on=1; redraw(); }
             else if(key==XK_space) redraw();
             else if(key==XK_t) {
-                if(!strcmp(ui.profile,"X11F")) ui.profile="X11FL";
+                if(!strcmp(ui.profile,"X11A")) ui.profile="X11AL";
+                else if(!strcmp(ui.profile,"X11AL")) ui.profile="X11A";
+                else if(!strcmp(ui.profile,"X11F")) ui.profile="X11FL";
                 else if(!strcmp(ui.profile,"X11FL")) ui.profile="X11F";
                 else ui.profile=!strcmp(ui.profile,"X11R")?"X11":"X11R";
                 changed=1;
@@ -1418,7 +1433,7 @@ static int gui(void)
 
 static void usage(const char *name)
 {
-    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--aircraft] [--air-dump] [--air-poll seconds] [--no-air-predict] [--flat] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
+    fprintf(stderr,"Usage: %s [-h host] [-p port] [-c latitude longitude] [-s metres] [-g width height] [--map-timeout seconds] [--dump] [--aircraft] [--air-dump] [--air-poll seconds] [--no-air-predict] [--flat] [--no-aeroway] [--uppercase] [--legacy] [--hide 23b] [--hgr] [--selftest] [--find QUERY] [--reverse LAT LON] [--route fastest|shortest LAT1 LON1 LAT2 LON2] [--route-id ID] [--directions ID] [--turn ID INDEX]\n",name);
 }
 int main(int argc,char **argv)
 {
@@ -1472,8 +1487,9 @@ int main(int argc,char **argv)
             shortest=!strcmp(mode,"shortest"); route_query=1;
             for(j=0;j<4;j++) ends[j]=atof(argv[++i]);
         }
-        else if(!strcmp(argv[i],"--flat")) profile=!strcmp(profile,"X11R")?"X11":"X11FL";
-        else if(!strcmp(argv[i],"--legacy")) profile=!strcmp(profile,"X11FL")?"X11":"X11R";
+        else if(!strcmp(argv[i],"--flat")) profile=!strcmp(profile,"X11R")?"X11":!strcmp(profile,"X11A")?"X11AL":"X11FL";
+        else if(!strcmp(argv[i],"--no-aeroway")) profile=!strcmp(profile,"X11AL")?"X11FL":!strcmp(profile,"X11A")?"X11F":profile;
+        else if(!strcmp(argv[i],"--legacy")) profile=(!strcmp(profile,"X11FL")||!strcmp(profile,"X11AL"))?"X11":"X11R";
         else if(!strcmp(argv[i],"--hide") && i+1<argc) {
             if(!hide_keys(argv[++i])) { usage(argv[0]); return 1; }
         }
@@ -1531,8 +1547,8 @@ int main(int argc,char **argv)
             profile,(unsigned long)payload_len,lines,vertices,labels,rotated);
         printf("Visible: %lu/%lu polylines, %lu/%lu vertices, %lu/%lu labels\n",
             shown_lines,lines,shown_vertices,vertices,shown_labels,labels);
-        for(i=1;i<=11;i++) if(class_lines[i])
-            printf("  %d %-9s %s %lu lines, %lu vertices\n",i%10,class_names[i],SHOWN(i)?"on ":"off",class_lines[i],class_vertices[i]);
+        for(i=1;i<=14;i++) if(class_lines[i])
+            printf("  %2d %-9s %s %lu lines, %lu vertices\n",i,class_names[i],SHOWN(i)?"on ":"off",class_lines[i],class_vertices[i]);
         free(payload);
         return 0;
     }

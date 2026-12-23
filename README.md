@@ -1,4 +1,4 @@
-# RetroMap 0.19.2 (aircraft diagnostics)
+# RetroMap 0.20.1 (independent aeroway source)
 
 A proof-of-principle cartographic compiler and retro map viewer. The Python
 server takes geographic OSM data and emits a screen-space binary display list.
@@ -20,6 +20,99 @@ Components:
   <img src="Images/apple2_screenshot1.jpeg" alt="Apple //e Screenshot 1" width="45%">
   <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
 </p>
+
+## 0.20: aeroways and terrain scenery
+
+The X11 client now requests X11A (rotated labels) or X11AL (flat labels),
+protocol version 5. Runways, taxiways and apron/helipad outlines have
+distinct styles (12, 13 and 14). **N** toggles all aeroways; `--hide n`
+starts with them hidden, and `--no-aeroway` selects the preceding X11F
+protocol. Old X11/A2 clients still receive their existing wire styles;
+the Apple II app is unchanged.
+
+If the main OSM PBF is already filtered, aeroways may have been dropped
+before RetroMap ever sees them. In 0.20.1, supply the original complete
+PBF, or a separate aeroway-only PBF (including referenced nodes), with
+`--aero-source`. For example:
+
+    osmium tags-filter ontario-latest.osm.pbf w/aeroway=runway,taxiway,apron,helipad -o ontario-aero.osm.pbf
+    python3 mapserver.py ontario-map.osm.pbf --cache gta.retromap.sqlite --routing --aero-source ontario-aero.osm.pbf
+
+Keep the existing map source, cache and usual server options. Only
+the aeroway sidecar is invalidated by changing this separate source
+path or file metadata. Do not use osmium's -R for the output extract:
+the referenced nodes are needed for geometry.
+
+A second filtered OSM pass imports only aeroways and their nodes, into
+`<cache>.aero.sqlite`. The original Ontario geometry and packed routing
+cache are not rebuilt. The water shoreline sidecar is refreshed once
+(version 2) to preserve water multipolygon relation IDs and inner/outer
+roles needed for islands. Existing caches remain readable; a downgrade
+may refresh the water sidecar again.
+
+### SCENE protocol (for RetroView 0.2, separate X11 executable)
+
+Install dependencies **on the modern map server only**:
+
+    python3 -m pip install 'shapely>=2.1' rasterio
+
+The standard MAP/routing/aircraft protocols require neither package.
+Shapely is needed for SCENE; rasterio only for actual DEM sampling.
+
+For a convenient Toronto area elevation raster, use the Copernicus GLO-30
+1-degree tile (43–44 N / 80–79 W):
+
+    tile=Copernicus_DSM_COG_10_N43_00_W080_00_DEM
+    curl -fLO "https://copernicus-dem-30m.s3.amazonaws.com/$tile/$tile.tif"
+
+Copernicus DEM is a surface model (~30 m sampling), not bare-earth terrain.
+For better terrain use a Canadian DTM from CanElevation or any local
+GeoTIFF/VRT with a valid CRS and metre elevation values. The server samples
+it bilinearly into a local triangular mesh. No online request is made
+during flight. For a larger area, mosaic neighbouring tiles with
+`gdalbuildvrt terrain.vrt tile1.tif tile2.tif ...`.
+
+    python3 mapserver.py ontario-latest.osm.pbf --cache EXISTING_CACHE --routing --dem "$tile.tif"
+
+Keep your usual bind, port, routing, geocoder and OpenSky options, and
+substitute the existing cache filename **unchanged**. Omit --dem for
+flat scenery, or use a synthetic test:
+
+    python3 mapserver.py --demo --demo-terrain
+
+If the DEM has missing coverage anywhere in a requested tile, SCENE returns
+an error rather than creating a fictitious cliff. The previous scene remains
+loaded. Use a larger DEM or reduce the scenery span.
+
+`SCENE lat lon span grid
+` (ASCII, one request per connection) returns
+`SCENE1 byte_count
+` then little-endian binary:
+- u16 grid (4–112 subdivisions along each axis), u16 DEM flag
+  (0 flat / 1 actual / 2 synthetic).
+- (grid+1)^2 signed i32 centimetre elevation samples, south-to-north
+  row-major, west-to-east within row.
+- Repeated u16 triangle ID, u8 style, u8 vertex count (3–255),
+  vertex pairs u16 east and u16 north (0–65535 normalized tile).
+- u16 65535 terminator. The tile is a square in local Mercator-scaled metres.
+  Triangle IDs are 2*(row*grid+column)+half, half 0 SW-SE-NE, half 1 SW-NE-NW.
+
+All surface geometry comes from raw geographic feature rings/lines, **not**
+the viewport-clipped MAP display list. The server creates width-based
+road, railway, runway and taxiway polygons, clips actual water/park
+rings (subtracting known water relation holes), then intersects surfaces
+with the terrain triangles. Open water boundaries remain narrow outlines;
+coastlines and lakes not fully enclosed in the extract cannot safely be
+filled. Widths are approximate defaults, not surveyed runway or road widths.
+The SCENE limit is 4 MiB and 100,000 overlay pieces. On very dense areas
+reduce span or grid resolution. Older clients never request SCENE.
+
+Run tests on the modern host:
+
+    python3 test_map.py
+    python3 test_routing.py
+    python3 test_aircraft.py
+    python3 test_scenery.py
 
 ## Quick start (synthetic map)
 

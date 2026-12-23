@@ -35,13 +35,17 @@ END, POLYLINE, TEXT, ROTEXT, STYLED_TEXT = 0, 1, 2, 3, 4
 PARK, WATER, PATH, RAIL, LOCAL, SECONDARY, MAIN, MOTORWAY, SERVICE, PARKING = range(1, 11)
 # Internal hydrology classes; all map to the existing wire style WATER (2).
 WATER_DRAIN, WATER_RIVER, WATER_AREA, WATER_COAST, WATER_SHORE = range(11,16)
+RUNWAY, TAXIWAY, APRON = range(16,19)
+AERO_KINDS={RUNWAY,TAXIWAY,APRON}
+AERO_PROFILES=("X11A","X11AL")
+AERO_WIRE={RUNWAY:12,TAXIWAY:13,APRON:14}
 WATER_KINDS = {WATER,WATER_DRAIN,WATER_RIVER,WATER_AREA,WATER_COAST,WATER_SHORE}
 # Draw and budget priority independent of wire style IDs.
 PRIORITY = {k:i for i,k in enumerate((PARK,WATER_DRAIN,WATER,WATER_RIVER,WATER_AREA,WATER_COAST,WATER_SHORE,
-                                     PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY))}
+                                     PATH,RAIL,PARKING,SERVICE,LOCAL,SECONDARY,MAIN,MOTORWAY,APRON,TAXIWAY,RUNWAY))}
 # Max ground metres per pixel for linear water features.
 WATER_LIMITS = {WATER_DRAIN:3, WATER:10, WATER_RIVER:60}
-FILTER_PROFILES = ("X11F", "X11FL")
+FILTER_PROFILES = ("X11F", "X11FL")+AERO_PROFILES
 NAMES = ("park", "water", "path", "rail", "local", "secondary", "main", "motorway", "service", "parking")
 ROUTE_STYLE = 11 # wire only, not an OSM feature class
 MAX_PAYLOAD = 4 * 1024 * 1024
@@ -245,6 +249,7 @@ class Map:
         if not existing: self.db.execute("CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy)")
         self.features = []
         self.water = None
+        self.aero = None
 
     def add(self, kind, name, points, overview=None):
         if len(points) < 2:
@@ -273,7 +278,10 @@ class Map:
         return chain(features,self.water.query(x0,y0,x1,y1,allowed,water_scale)) if self.water is not None else features
 
 
-def load_xml(stream, data):
+def aeroway_style(tags):
+    return {"runway":RUNWAY,"taxiway":TAXIWAY,"apron":APRON,"helipad":APRON}.get(tags.get("aeroway"))
+
+def load_xml(stream, data, aero_only=False):
     nodes = {}
     missing = 0
     started = last = time.monotonic()
@@ -296,7 +304,7 @@ def load_xml(stream, data):
             elif elem.tag == "way":
                 ways += 1
                 tags = {t.attrib["k"]: t.attrib["v"] for t in elem.findall("tag")}
-                kind = style(tags)
+                kind = aeroway_style(tags) if aero_only else style(tags)
                 if kind is not None or data.graph:
                     refs = [int(n.attrib["ref"]) for n in elem.findall("nd")]
                 if data.graph:
@@ -427,7 +435,7 @@ def read_water_xml(stream):
                     for role,rings,geometries in (("outer",outer,outer_points),("inner",inner,([nodes[n] for n in r] for r in inner))):
                         for refs,pts in zip(rings,geometries):
                             if refs[0]==refs[-1] and len(refs)>=4:
-                                layer.add(WATER_AREA,name,pts)
+                                layer.add(WATER_AREA, "\x01"+elem.attrib["id"]+":"+role+":"+name,pts)
                             else:
                                 open_runs+=1
                                 proxy=overview if role=="outer" and lake_like else geometry_bounds([pts])
@@ -563,17 +571,41 @@ def load_water(path,cache=None):
     if not cache: return import_water(path)
     sidecar=Path(str(cache)+".water.sqlite")
     if sidecar.resolve() in (Path(path).resolve(),Path(cache).resolve()): raise ValueError("water cache must differ from source and base cache")
-    key="water-v1:"+cache_key(path,False)
+    key="water-v2:"+cache_key(path,False)
     if sidecar.exists():
         layer=load_cache(sidecar,key,False)
         if layer is not None:
             print(f"Water cache hit: {len(layer.features):,} shorelines",flush=True)
             return layer
     layer=import_water(path)
-    if key!="water-v1:"+cache_key(path,False): raise ValueError("OSM file changed during water import")
+    if key!="water-v2:"+cache_key(path,False): raise ValueError("OSM file changed during water import")
     print("Saving water shoreline cache...",flush=True)
     save_cache(sidecar,key,layer)
     use_disk_geometry(layer,sidecar)
+    return layer
+
+def load_aeroways(path,cache=None):
+    key="aeroway-v1:"+cache_key(path,False)
+    sidecar=Path(str(cache)+".aero.sqlite") if cache else None
+    if sidecar and sidecar.resolve() in (Path(path).resolve(),Path(cache).resolve()):
+        raise ValueError("aeroway cache must differ from source/base cache")
+    if sidecar and sidecar.exists():
+        layer=load_cache(sidecar,key,False)
+        if layer is not None: return layer
+    layer=Map()
+    if str(path).endswith(".pbf"):
+        proc=subprocess.Popen(["osmium","tags-filter",str(path),"w/aeroway=runway,taxiway,apron,helipad","-f","osm"],stdout=subprocess.PIPE)
+        try: load_xml(proc.stdout,layer,aero_only=True)
+        finally:
+            proc.stdout.close()
+            if proc.wait(): raise RuntimeError("aeroway osmium filter failed")
+    else:
+        with open(path,"rb") as stream: load_xml(stream,layer,aero_only=True)
+    if key!="aeroway-v1:"+cache_key(path,False): raise ValueError("OSM changed during aeroway import")
+    if sidecar:
+        save_cache(sidecar,key,layer)
+        use_disk_geometry(layer,sidecar)
+    print(f"Aeroways: {len(layer.features):,} features",flush=True)
     return layer
 
 def load(path,routing=False,cache=None):
@@ -829,7 +861,7 @@ def add_way_labels(out,selected,w,h,profile,mpp,budget,wire_style,cancelled):
     dhgr=profile in ("DHGR","DHGRR")
     rot_a2=profile=="DHGRR"
     retro=profile in ("HGR","DHGR","DHGRR")
-    rotated=profile in ("X11R","X11F")
+    rotated=profile in ("X11R","X11F","X11A")
     extended=profile in FILTER_PROFILES
     # Physical width is 280 pixels for DHGR (two dots per physical pixel).
     physical_w=w/2 if dhgr else w
@@ -930,7 +962,7 @@ def compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None)
     # Keep cancellation responsive even when most features are filtered out.
     if not cancelled:
         return _compile_map(data,lat,lon,span,w,h,profile,cancelled,route)
-    dbs=[layer.db for layer in (data,data.water)
+    dbs=[layer.db for layer in (data,data.water,data.aero)
          if layer is not None and isinstance(layer.features,CachedFeatures)]
     interrupted=False
     def progress():
@@ -974,9 +1006,17 @@ def _compile_map(data, lat, lon, span, w, h, profile, cancelled=None, route=None
     extended = profile in FILTER_PROFILES
     def wire_style(kind):
         if kind in WATER_KINDS: return WATER
+        if kind in AERO_KINDS: return AERO_WIRE[kind]
         return LOCAL if not extended and kind in (SERVICE,PARKING) else kind
     groups = []
-    for index,(kind,name,geometry,area,extent) in enumerate(data.query(x0,y0,x1,y1,allowed,scale if mpp>=8 else None)):
+    features=data.query(x0,y0,x1,y1,set(allowed),scale if mpp>=8 else None)
+    if profile in AERO_PROFILES and data.aero is not None:
+        aero_allowed=set()
+        if mpp<120: aero_allowed.add(RUNWAY)
+        if mpp<30: aero_allowed.update((TAXIWAY,APRON))
+        allowed.update(aero_allowed)
+        features=chain(features,data.aero.query(x0,y0,x1,y1,aero_allowed))
+    for index,(kind,name,geometry,area,extent) in enumerate(features):
         if cancelled and index%128==0 and cancelled():
             return None
         if kind not in allowed:
@@ -1225,6 +1265,16 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"SCENE "):
+                import scenery
+                _,lat,lon,span,grid=line.decode("ascii").split()
+                try:
+                    payload=scenery.compile_scene(self.server.map,float(lat),float(lon),float(span),int(grid),
+                                                  getattr(self.server,"dem",None),self.disconnected)
+                except Exception as e:
+                    raise ValueError("SCENE: "+str(e)) from e
+                if payload is not None: self.wfile.write(f"SCENE1 {len(payload)}\n".encode("ascii")+payload)
+                return
             if line.startswith((b"AIR ",b"AIR2 ")):
                 source=getattr(self.server,"aircraft",None)
                 if source is None: raise ValueError("aircraft disabled; start server with --opensky or --aircraft-demo")
@@ -1297,7 +1347,7 @@ class Handler(socketserver.StreamRequestHandler):
             lat,lon,span=float(lat),float(lon),float(span)
             w,h=int(w),int(h)
             if cmd!="MAP" or profile not in ("X11","X11R","HGR","SHR","DHGR")+FILTER_PROFILES:
-                raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|HGR|SHR|DHGR")
+                raise ValueError("expected MAP lat lon span width height X11|X11R|X11F|X11FL|X11A|X11AL|HGR|SHR|DHGR")
             if not (-MAX_LAT<=lat<=MAX_LAT and -180<=lon<=180 and 10<=span<=10000000 and 16<=w<=4096 and 16<=h<=4096):
                 raise ValueError("invalid viewport")
             description="%s %.5f %.5f %.0fm %dx%d %s"%(self.client_address[0],lat,lon,span,w,h,profile)
@@ -1310,7 +1360,7 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             print(f"Compiled map: {description}: {len(payload)} bytes ({elapsed:.2f}s)",flush=True)
             try:
-                self.wfile.write(("OK %d %d\n"%(4 if route else (3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1)),len(payload))).encode("ascii")+payload)
+                self.wfile.write(("OK %d %d\n"%(5 if profile in AERO_PROFILES else (4 if route else (3 if profile in FILTER_PROFILES else (2 if profile=="X11R" else 1))),len(payload))).encode("ascii")+payload)
             except OSError as e:
                 print(f"Map send failed: {description}: {e}",flush=True)
                 return
@@ -1333,6 +1383,9 @@ def main():
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
     p.add_argument("--routing",action="store_true",help="Build offline experimental car routing graph")
     p.add_argument("--cache",help="SQLite map and graph cache (optional; invalidated by source changes)")
+    p.add_argument("--aero-source",help="Optional separate OSM PBF/XML source for aeroways; base map/routing cache unaffected")
+    p.add_argument("--dem",help="Local elevation GeoTIFF or VRT (metres; SCENE only)")
+    p.add_argument("--demo-terrain",action="store_true",help="Synthetic hills with --demo")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--nominatim-url",help="Explicitly enable a Nominatim search endpoint (see README policy)")
@@ -1348,6 +1401,10 @@ def main():
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
+    if args.demo and args.aero_source:
+        p.error("--aero-source requires a map file, not --demo")
+    if args.aero_source and not Path(args.aero_source).is_file():
+        p.error("--aero-source file does not exist")
     if not args.opensky and (args.opensky_credentials or args.opensky_interval is not None):
         p.error("OpenSky credentials/interval require --opensky")
     try:
@@ -1355,13 +1412,31 @@ def main():
     except (OSError,ValueError) as e:
         p.error(str(e))
     data=demo(args.routing) if args.demo else load(args.file,args.routing,args.cache)
+    if args.demo_terrain and (not args.demo or args.dem): p.error("--demo-terrain requires --demo and excludes --dem")
+    if args.demo:
+        data.aero=Map()
+        cx,cy=project(43.75,-79.58)
+        data.aero.add(RUNWAY,"Demo runway",[(cx-1800,cy+1600),(cx+1500,cy+2600)])
+        data.aero.add(TAXIWAY,"Demo taxiway",[(cx-1800,cy+1500),(cx+1500,cy+2500)])
+        data.aero.add(APRON,"Demo apron",[(cx+1300,cy+2400),(cx+1750,cy+2400),(cx+1750,cy+2200),(cx+1300,cy+2200),(cx+1300,cy+2400)])
+        data.add(WATER_AREA,"Demo River",[(cx-3500,cy-950),(cx-1000,cy-500),(cx+850,cy+260),(cx+3500,cy+480),
+                 (cx+3500,cy+580),(cx+850,cy+360),(cx-1000,cy-400),(cx-3500,cy-850),(cx-3500,cy-950)])
+    else:
+        data.aero=load_aeroways(args.aero_source or args.file,args.cache)
+    dem="demo" if args.demo_terrain else args.dem
+    if args.dem:
+        try:
+            import scenery
+            scenery.validate_dem(args.dem)
+        except (ImportError,OSError,ValueError) as e: p.error(str(e))
     with Server((args.bind,args.port),Handler) as server:
+        server.dem=dem
         server.map=data
         server.aircraft=source
         print("Aircraft overlay: "+("OpenSky (on demand)" if args.opensky else "synthetic" if args.aircraft_demo else "disabled"),flush=True)
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
         print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
-        print("RetroMap 0.19.2 listening on %s:%d"%(args.bind,args.port),flush=True)
+        print("RetroMap 0.20.1 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

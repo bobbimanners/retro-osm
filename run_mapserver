@@ -4,5 +4,8 @@
     --nominatim-url https://nominatim.openstreetmap.org/search \
     --nominatim-countries ca \
     --opensky --opensky-interval 10 \
+    --opensky-credentials credentials.json \
     --routing \
-    --cache gta.retromap.sqlite
+    --cache gta.retromap.sqlite \
+    --aero-source ontario-aero.osm.pbf \
+    --dem "Copernicus_DSM_COG_10_N43_00_W080_00_DEM.tif"
