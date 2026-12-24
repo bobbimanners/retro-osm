@@ -21,6 +21,112 @@ Components:
   <img src="Images/apple2_screenshot2.jpeg" alt="Apple //e Screenshot 2" width="45%">
 </p>
 
+## Preparing a complete regional dataset
+
+On the modern server (not the retro clients), install the preprocessing
+tools and Python GIS libraries:
+
+    sudo apt install osmium-tool curl gdal-bin
+    python3 -m pip install 'shapely>=2.1' rasterio
+
+Then prepare a province or state with one command:
+
+    ./get_map_data ontario
+    ./get_map_data quebec
+    ./get_map_data new-york
+
+The short names above are aliases; any Geofabrik subregion path works, e.g.
+`./get_map_data north-america/us/vermont` or `./get_map_data europe/monaco`.
+The original full PBF is retained so buildings and aeroways are not lost
+during map filtering. By default the script prepares these files under
+`data/<Geofabrik path>/`:
+
+| File | Purpose |
+|---|---|
+| source.osm.pbf | Original Geofabrik extract |
+| map.osm.pbf | Filtered map, hydrology and routing data |
+| aero.osm.pbf | Separate aeroway extract |
+| map.sqlite | Map and routing cache |
+| map.sqlite.water.sqlite | Water relation/shoreline cache |
+| map.sqlite.aero.sqlite | Aeroway cache |
+| buildings.sqlite | Building footprints and spatial index |
+| terrain.vrt | Virtual mosaic of local DEM tiles |
+
+Start the server, with optional usual arguments:
+
+    ./run_mapserver data/north-america/canada/ontario --bind 0.0.0.0
+    ./run_mapserver data/north-america/us/new-york --nominatim-countries us
+
+The new region-directory form of `run_mapserver` does not automatically
+enable Nominatim or OpenSky; add your usual options explicitly if wanted.
+The original argument-less launcher remains unchanged. The preparation
+script also prints the equivalent full server command. Client protocols
+and cache formats are unchanged.
+
+To reuse an existing **unfiltered** download or local extract instead:
+
+    ./get_map_data ontario --source ontario-latest.osm.pbf
+    ./get_map_data ontario --source gta.osm.pbf --output data/gta
+
+The second example gives a smaller local dataset; it doesn't replace the
+province dataset. Existing legacy files in the checkout are not overwritten.
+If you already have an Ontario map and sidecars and just want the larger
+DEM without reimporting anything, use:
+
+    ./get_map_data ontario --source ontario-latest.osm.pbf --dem-only --output .
+
+Then change the DEM argument in your existing server command to
+`--dem terrain.vrt`.
+For a map-only machine, add `--no-dem --no-buildings`. To delay the potentially
+RAM-intensive SQLite import until server startup, add `--no-cache`.
+`mapserver.py --prepare-only` can also build the three map-side caches
+without binding a socket, given a map file, `--cache`, and the normal
+routing and aeroway arguments.
+
+### Regional DEM storage
+
+The default terrain is Copernicus GLO-30 (a surface model, not bare-earth).
+The script uses the original PBF header bounds, expanded by 125 km in
+each direction to accommodate large scenes near the regional border.
+It looks up the published one-degree tiles in the provider's catalog,
+downloads them once into the shared `data/dem-tiles/glo-30/` store and
+builds a GDAL VRT. Neighbouring regions reuse the same local source
+tiles. The VRT is a small index and can be passed directly to
+`mapserver.py --dem`; no province-sized raster is created, and there are
+no terrain network requests while the server runs.
+
+For a large province the download may still require many gigabytes and
+considerable preprocessing RAM/disk. Use the coarser GLO-90 dataset for
+a smaller initial download:
+
+    ./get_map_data quebec --dem-resolution 90
+
+You can change DEM coverage or resolution independently from OSM and the
+SQLite caches. For example, build a mosaic covering a specific rectangle
+with the normal scene halo, without downloading or rebuilding any OSM:
+
+    ./get_map_data ontario --dem-only --dem-bounds=-80,43.4,-79,44.1 --output data/gta
+
+DEM bounds are west,south,east,north in degrees; `--dem-padding-km 0`
+turns off additional padding. Use `--tile-cache /path/to/tiles` to share
+or relocate the tile store. Keep tiles in place relative to their VRTs
+(or regenerate the VRT after moving them). If a PBF lacks header bounds,
+supply `--dem-bounds`. Antimeridian-crossing regions are not supported.
+Unpublished tiles (typically open ocean) and actual raster NoData are
+left unknown rather than silently made flat; RetroView still reports a
+coverage error if a scene needs unknown heights. A larger mosaic fixes
+the old one-tile edge problem, not intrinsic gaps in the DEM itself.
+
+By default reruns reuse completed downloads and derived files; interrupted
+downloads/builds are not published under the final filename. Use
+`--refresh` to fetch a new OSM extract and regenerate its dependent
+products. DEM tiles and the catalog are retained independently.
+The JSON files alongside the products are provenance stamps used for
+incremental rebuilds, not runtime dependencies. Do not run concurrent
+preparation jobs targeting the same output directory or tile store;
+stop the map server before refreshing an in-use dataset. If the catalog
+needs refreshing, remove its local `tileList.txt` before the next run.
+
 ## 0.22: shaded relief
 
 Press **Y** to toggle hill shading (enables elevation if it was off); **Z**

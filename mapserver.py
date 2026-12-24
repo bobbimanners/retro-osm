@@ -1389,6 +1389,7 @@ def main():
     p.add_argument("file",nargs="?",help="node-first .osm XML or regional .osm.pbf (requires osmium CLI)")
     p.add_argument("--demo",action="store_true",help="synthetic test map; no OSM download needed")
     p.add_argument("--routing",action="store_true",help="Build offline experimental car routing graph")
+    p.add_argument("--prepare-only",action="store_true",help="Build map, water and aeroway caches, then exit without listening")
     p.add_argument("--cache",help="SQLite map and graph cache (optional; invalidated by source changes)")
     p.add_argument("--aero-source",help="Optional separate OSM PBF/XML source for aeroways; base map/routing cache unaffected")
     p.add_argument("--dem",help="Local elevation GeoTIFF or VRT (metres; SCENE and ELEV)")
@@ -1409,6 +1410,8 @@ def main():
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
+    if args.prepare_only and (args.demo or not args.cache):
+        p.error("--prepare-only requires a map file and --cache")
     if args.demo and args.aero_source:
         p.error("--aero-source requires a map file, not --demo")
     if args.aero_source and not Path(args.aero_source).is_file():
@@ -1437,6 +1440,9 @@ def main():
             import scenery
             scenery.validate_dem(args.dem)
         except (ImportError,OSError,ValueError) as e: p.error(str(e))
+    if args.prepare_only:
+        print("Map, water and aeroway caches ready",flush=True)
+        return
     with Server((args.bind,args.port),Handler) as server:
         server.dem=dem
         server.map=data

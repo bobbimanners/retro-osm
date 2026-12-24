@@ -1,5 +1,24 @@
 #!/bin/sh
 
+# Use a prepared dataset directory, plus any additional mapserver options.
+# With no arguments, preserve the original personal Ontario setup below.
+if [ "$#" -gt 0 ]; then
+    data=$1
+    shift
+    if [ ! -f "$data/map.osm.pbf" ] || [ ! -f "$data/aero.osm.pbf" ]; then
+        echo "Usage: $0 DATASET_DIRECTORY [mapserver options]" >&2
+        exit 1
+    fi
+    if [ -f "$data/terrain.vrt" ]; then
+        set -- --dem "$data/terrain.vrt" "$@"
+    fi
+    if [ -f "$data/buildings.sqlite" ]; then
+        set -- --building-cache "$data/buildings.sqlite" "$@"
+    fi
+    exec python3 "$(dirname "$0")/mapserver.py" "$data/map.osm.pbf" \
+        --routing --cache "$data/map.sqlite" --aero-source "$data/aero.osm.pbf" "$@"
+fi
+
 ./mapserver.py ontario-map.osm.pbf --bind 0.0.0.0 --port 8765 \
     --nominatim-url https://nominatim.openstreetmap.org/search \
     --nominatim-countries ca \

@@ -1,18 +1,291 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"""Prepare a regional RetroMap/RetroView data set on the modern server."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
 
-wget https://download.geofabrik.de/north-america/canada/ontario/ontario-latest.osm.pbf
-
-osmium extract -b -80.0,43.4,-79.0,44.1 \
-    --strategy complete_ways ontario-latest.osm.pbf -o gta.osm.pbf
-
-osmium tags-filter ontario-latest.osm.pbf \
-    w/highway w/railway w/waterway \
-    w/natural=water w/natural=coastline \
-    w/leisure=park w/landuse \
-    r/natural=water r/water \
-    r/waterway=riverbank r/landuse=reservoir \
-    r/type=restriction \
-    -o ontario-map.osm.pbf
+HERE = Path(__file__).resolve().parent
+GEOFABRIK = "https://download.geofabrik.de"
+MAP_TAGS = ("w/highway", "w/railway", "w/waterway", "w/natural=water",
+            "w/natural=coastline", "w/leisure=park", "w/landuse",
+            "r/natural=water", "r/water", "r/waterway=riverbank",
+            "r/landuse=reservoir", "r/type=restriction")
+AERO_TAGS = ("w/aeroway=runway,taxiway,apron,helipad",)
+ALIASES = {"ontario": "canada/ontario", "quebec": "canada/quebec",
+           "new-york": "us/new-york"}
 
 
+def region_path(region):
+    region = region.lower().strip("/")
+    region = ALIASES.get(region, region)
+    if region.startswith(("canada/", "us/")):
+        region = "north-america/" + region
+    if not re.fullmatch(r"[a-z0-9-]+(?:/[a-z0-9-]+)+", region):
+        raise ValueError("Use a Geofabrik path, e.g. north-america/us/new-york")
+    return region
 
+
+def run(*cmd, **kwargs):
+    return subprocess.run([str(c) for c in cmd], check=True, **kwargs)
+
+
+def fingerprint(path):
+    st = path.stat()
+    return [str(path.resolve()), st.st_size, st.st_mtime_ns]
+
+
+def atomic_output(dest, writer):
+    """The temporary file has the same suffix and directory as the final file."""
+    fd, name = tempfile.mkstemp(prefix="." + dest.stem + "-", suffix=dest.suffix,
+                                dir=dest.parent)
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        writer(tmp)
+        if not tmp.stat().st_size:
+            raise ValueError(f"Empty output: {dest}")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def download(url, dest, refresh=False):
+    if dest.is_file() and dest.stat().st_size and not refresh:
+        return
+    print(f"Downloading {url}", flush=True)
+    atomic_output(dest, lambda tmp: run("curl", "--fail", "--location",
+                  "--retry", "3", "--connect-timeout", "30", "--output", tmp, url))
+
+
+def stage(dest, inputs, rule, writer):
+    """Re-use only a completed output made from these exact input versions."""
+    stamp = dest.with_name(dest.name + ".json")
+    key = {"rule": rule, "inputs": [fingerprint(p) for p in inputs]}
+    if dest.is_file() and stamp.is_file():
+        try:
+            if json.loads(stamp.read_text()) == dict(key, output=fingerprint(dest)):
+                print(f"Up to date: {dest}", flush=True)
+                return
+        except (OSError, ValueError):
+            pass
+    print(f"Building {dest}", flush=True)
+    atomic_output(dest, writer)
+    atomic_output(stamp, lambda tmp: tmp.write_text(json.dumps(
+        dict(key, output=fingerprint(dest)), indent=2) + "\n"))
+
+
+def prepare_caches(map_pbf, aero_pbf, cache):
+    stamp = cache.with_name(cache.name + ".prepared.json")
+    outputs = [cache, Path(str(cache) + ".water.sqlite"),
+               Path(str(cache) + ".aero.sqlite")]
+    key = [fingerprint(p) for p in (map_pbf, aero_pbf, HERE / "mapserver.py",
+                                     HERE / "routing.py")]
+    if stamp.is_file() and all(p.is_file() for p in outputs):
+        try:
+            if json.loads(stamp.read_text()) == [key, [fingerprint(p) for p in outputs]]:
+                print(f"Up to date: {cache} and sidecars", flush=True)
+                return
+        except (OSError, ValueError):
+            pass
+    run(sys.executable, HERE / "mapserver.py", map_pbf, "--routing",
+        "--cache", cache, "--aero-source", aero_pbf, "--prepare-only")
+    atomic_output(stamp, lambda tmp: tmp.write_text(json.dumps(
+        [key, [fingerprint(p) for p in outputs]], indent=2) + "\n"))
+
+
+def filter_pbf(source, dest, tags):
+    stage(dest, [source], ["tags-filter", *tags],
+          lambda tmp: run("osmium", "tags-filter", source, *tags,
+                          "-o", tmp, "-f", "pbf", "--overwrite"))
+
+
+def validate_bounds(bounds):
+    w, s, e, n = bounds
+    if not all(math.isfinite(x) for x in bounds) or not (
+            -180 <= w < e <= 180 and -85 <= s < n <= 85):
+        raise ValueError("Expected west,south,east,north within +/-85 latitude, no antimeridian crossing")
+    return bounds
+
+
+def parse_bounds(value):
+    try:
+        return validate_bounds(tuple(float(x) for x in value.split(",")))
+    except (ValueError, TypeError) as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+
+
+def pbf_bounds(source):
+    info = json.loads(run("osmium", "fileinfo", "-j", source,
+                          capture_output=True, text=True).stdout)
+    boxes = info["header"].get("boxes", [])
+    if not boxes:
+        raise ValueError("PBF has no header bounding box: supply --dem-bounds")
+    return validate_bounds((min(b[0] for b in boxes), min(b[1] for b in boxes),
+                            max(b[2] for b in boxes), max(b[3] for b in boxes)))
+
+
+def padded_bounds(bounds, km):
+    # Conservative latitude/longitude rectangle, including a flight-scene halo.
+    w, s, e, n = bounds
+    dy = km / 110
+    s, n = max(-85, s - dy), min(85, n + dy)
+    dx = dy / math.cos(math.radians(max(abs(s), abs(n))))
+    return (max(-180, w - dx), s, min(180, e + dx), n)
+
+
+def tile_name(lat, lon, resolution):
+    return (f"Copernicus_DSM_COG_{10 if resolution == 30 else 30}_"
+            f"{'N' if lat >= 0 else 'S'}{abs(lat):02d}_00_"
+            f"{'E' if lon >= 0 else 'W'}{abs(lon):03d}_00_DEM")
+
+
+def tile_names(bounds, resolution):
+    w, s, e, n = bounds
+    return [tile_name(lat, lon, resolution)
+            for lat in range(math.floor(s), math.ceil(n))
+            for lon in range(math.floor(w), math.ceil(e))]
+
+
+def build_dem(bounds, dest, tile_dir, resolution):
+    bucket = f"https://copernicus-dem-{resolution}m.s3.amazonaws.com"
+    tile_dir = tile_dir / f"glo-{resolution}"
+    tile_dir.mkdir(parents=True, exist_ok=True)
+    catalog = tile_dir / "tileList.txt"
+    download(bucket + "/tileList.txt", catalog)
+    available = set(catalog.read_text().split())
+    if not available or not any(n.startswith("Copernicus_DSM_COG_") for n in available):
+        raise ValueError(f"Invalid DEM tile catalog: {catalog}")
+    requested = tile_names(bounds, resolution)
+    names = [n for n in requested if n in available]
+    absent = len(requested) - len(names)
+    print(f"DEM: {len(names)} published tiles; {absent} unlisted (left as NoData)", flush=True)
+    if not names:
+        raise ValueError("No published DEM tiles in requested area")
+    paths = []
+    for i, name in enumerate(names, 1):
+        path = tile_dir / (name + ".tif")
+        if not path.exists():
+            print(f"DEM tile {i}/{len(names)}", flush=True)
+        download(f"{bucket}/{name}/{name}.tif", path)
+        paths.append(path)
+    # Highest native resolution preserves detail where Copernicus changes its
+    # longitude spacing with latitude. Bilinear resampling handles mixed grids.
+    # Explicit VRT NoData prevents holes silently becoming zero-elevation land.
+    def mosaic(tmp):
+        with tempfile.NamedTemporaryFile(mode="w", dir=dest.parent) as listing:
+            listing.write("".join(str(p.resolve()) + "\n" for p in paths))
+            listing.flush()
+            run("gdalbuildvrt", "-strict", "-overwrite", "-resolution", "highest",
+                "-r", "bilinear", "-vrtnodata", "-9999", "-te", *bounds,
+                "-input_file_list", listing.name, tmp)
+    stage(dest, paths, ["vrt-v1", resolution, list(bounds)], mosaic)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("region", nargs="?", default="ontario",
+                   help="Geofabrik path or alias (ontario, quebec, new-york)")
+    p.add_argument("--output", type=Path, help="Dataset directory (default data/<Geofabrik path>)")
+    p.add_argument("--source", type=Path, help="Use an existing unfiltered PBF instead of downloading")
+    p.add_argument("--refresh", action="store_true", help="Download a fresh OSM extract and update derived files")
+    p.add_argument("--dem-bounds", type=parse_bounds, help="Override DEM region west,south,east,north")
+    p.add_argument("--dem-padding-km", type=float, default=125,
+                   help="DEM halo beyond bounds (default 125 km)")
+    p.add_argument("--dem-resolution", type=int, choices=(30, 90), default=30)
+    p.add_argument("--tile-cache", type=Path, default=Path("data/dem-tiles"),
+                   help="Shared DEM tile directory (default data/dem-tiles)")
+    p.add_argument("--dem-only", action="store_true", help="Only build the DEM mosaic")
+    p.add_argument("--no-dem", action="store_true")
+    p.add_argument("--no-buildings", action="store_true")
+    p.add_argument("--no-cache", action="store_true", help="Leave map/shoreline/aeroway cache creation until server startup")
+    args = p.parse_args()
+    if args.dem_only and args.no_dem:
+        p.error("--dem-only and --no-dem conflict")
+    if args.source and args.refresh:
+        p.error("--refresh downloads OSM; it cannot be combined with --source")
+    if not math.isfinite(args.dem_padding_km) or args.dem_padding_km < 0:
+        p.error("--dem-padding-km must be finite and nonnegative")
+    region = region_path(args.region)
+    out = (args.output or Path("data") / region).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    source = args.source.resolve() if args.source else out / "source.osm.pbf"
+    need_source = not (args.dem_only and args.dem_bounds)
+    required = []
+    if not args.dem_only or not args.dem_bounds:
+        required.append("osmium")
+    if not args.no_dem:
+        required.extend(("curl", "gdalbuildvrt"))
+    if need_source and not args.source:
+        required.append("curl")
+    missing = sorted({c for c in required if not shutil.which(c)})
+    if missing:
+        raise ValueError("Missing tools: " + ", ".join(missing))
+    if need_source:
+        if args.source:
+            if not source.is_file():
+                raise ValueError(f"Missing source: {source}")
+        else:
+            # Geofabrik sometimes moves extracts into a same-name subdirectory.
+            # Discover the current URL from the official regional page.
+            leaf = region.rsplit("/", 1)[-1]
+            url = f"{GEOFABRIK}/{region}/{leaf}-latest.osm.pbf"
+            if not source.is_file() or not source.stat().st_size or args.refresh:
+                # Geofabrik's regional HTML page links the actual PBF URL.
+                page = run("curl", "-fsSL", "--retry", "3",
+                           f"{GEOFABRIK}/{region}.html",
+                           capture_output=True, text=True).stdout
+                urls = re.findall(r'href="((?:[^"]*/)?' + re.escape(leaf) +
+                                  r'-latest\.osm\.pbf)"', page)
+                if urls:
+                    from urllib.parse import urljoin
+                    url = urljoin(f"{GEOFABRIK}/{region}.html", urls[0])
+                    if not url.startswith(GEOFABRIK + "/"):
+                        raise ValueError("Unexpected Geofabrik download host")
+                else:
+                    raise ValueError(f"Cannot find PBF download link on {region}.html")
+                download(url, source, refresh=args.refresh)
+    dem = out / "terrain.vrt"
+    map_pbf = out / "map.osm.pbf"
+    aero_pbf = out / "aero.osm.pbf"
+    cache = out / "map.sqlite"
+    building_cache = out / "buildings.sqlite"
+    if not args.dem_only:
+        if source in (map_pbf, aero_pbf):
+            raise ValueError("Source must be the unfiltered PBF, not a derived output")
+        filter_pbf(source, map_pbf, MAP_TAGS)
+        filter_pbf(source, aero_pbf, AERO_TAGS)
+        if not args.no_cache:
+            prepare_caches(map_pbf, aero_pbf, cache)
+        if not args.no_buildings:
+            stage(building_cache, [source, HERE / "buildings.py"], ["buildings-v1"],
+                  lambda tmp: run(sys.executable, HERE / "buildings.py",
+                                  source, tmp, "--replace"))
+    if not args.no_dem:
+        bounds = padded_bounds(args.dem_bounds or pbf_bounds(source), args.dem_padding_km)
+        print("DEM bounds:", ",".join(f"{v:.4f}" for v in bounds), flush=True)
+        build_dem(bounds, dem, args.tile_cache.resolve(), args.dem_resolution)
+    if not args.dem_only:
+        cmd = [sys.executable, str(HERE / "mapserver.py"), str(map_pbf), "--routing",
+               "--cache", str(cache), "--aero-source", str(aero_pbf)]
+        if not args.no_buildings:
+            cmd += ["--building-cache", str(building_cache)]
+        if not args.no_dem:
+            cmd += ["--dem", str(dem)]
+        print("\nStart the server with:\n  " + shlex.join(cmd))
+    else:
+        print(f"DEM ready: {dem}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"get_map_data: {exc}")

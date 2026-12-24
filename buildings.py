@@ -55,9 +55,9 @@ def geo_features(path):
             line=line.strip().lstrip("\x1e")
             if line:yield json.loads(line)
 
-def osm_features(path):
+def osm_features(path,temp_dir=None):
     # Full referenced nodes and multipolygon members; no -R option.
-    with tempfile.TemporaryDirectory(prefix="retromap-buildings-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="retromap-buildings-",dir=temp_dir) as tmp:
         extract=Path(tmp)/"buildings.osm.pbf"
         subprocess.run(["osmium","tags-filter",str(path),"w/building","r/building","-o",str(extract)],check=True)
         proc=subprocess.Popen(["osmium","export",str(extract),"-f","geojsonseq"],stdout=subprocess.PIPE,text=True,encoding="utf-8")
@@ -92,7 +92,7 @@ def build_cache(source,destination,replace=False):
         CREATE TABLE building(id INTEGER PRIMARY KEY,height REAL NOT NULL,name TEXT,shape BLOB NOT NULL,cx REAL,cy REAL);
         CREATE VIRTUAL TABLE bounds USING rtree(id,minx,maxx,miny,maxy,minh,maxh);
         PRAGMA user_version=1;""")
-        seq=geo_features(source) if source.suffix.lower() in (".geojson",".json",".geojsonseq",".jsonl",".ndjson") else osm_features(source)
+        seq=geo_features(source) if source.suffix.lower() in (".geojson",".json",".geojsonseq",".jsonl",".ndjson") else osm_features(source,dest.parent)
         for feature in seq:
             props=feature.get("properties") or {}
             if not props.get("building") or props["building"] in ("no","construction","proposed","demolished","ruins"):continue
