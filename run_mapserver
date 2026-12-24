@@ -8,4 +8,5 @@
     --routing \
     --cache gta.retromap.sqlite \
     --aero-source ontario-aero.osm.pbf \
-    --dem "Copernicus_DSM_COG_10_N43_00_W080_00_DEM.tif"
+    --dem "Copernicus_DSM_COG_10_N43_00_W080_00_DEM.tif" \
+    --building-cache buildings.sqlite

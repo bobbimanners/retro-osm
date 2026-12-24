@@ -847,3 +847,302 @@ tested on your machine; the XML importer and network path were exercised.
 OSM data are (c) OpenStreetMap contributors, available under ODbL.
 See https://www.openstreetmap.org/copyright. The example synthetic data
 are not from OSM.
+
+# RetroView 0.5.1
+
+Standalone C/Xlib geographic scenery viewer for a 486 or modern Unix/Linux.
+No OpenGL, toolkit, or Python dependencies on the viewer. Uses the RetroMap
+0.25 map server via SCENEB (binary SCENE3 response, adaptive terrain plus buildings). The existing RetroMap X11 and
+Apple II clients remain separate programs.
+
+## Build
+
+    make
+    ./retroview -h my-map-server -c 43.75 -79.58
+
+For Slackware/XFree86 if needed:
+
+    make X11INC=-I/usr/X11R6/include X11LIB="-L/usr/X11R6/lib -lX11"
+
+## Server setup
+
+0.5.1 is a client-only fix. If the 0.25 map server and building cache
+are already installed for 0.5, leave them alone.
+
+For a fresh building-enabled server, apply retromap-0.25.patch to your existing RetroMap 0.24 checkout, and
+restart mapserver.py with your existing cache, DEM and other arguments.
+
+    git apply --check retromap-0.25.patch
+    git apply retromap-0.25.patch
+    make
+    python3 -m pip install 'shapely>=2.1' rasterio
+
+No base-map OSM reimport or cache format change. The patch updates the server, adds buildings.py/test_buildings.py, and preserves MAP, SCENE, SCENELOD and SCENEMR requests. RetroMap 0.23's launcher remains compatible.
+### Optional building cache
+
+Build a separate SQLite sidecar from your existing OSM PBF (a GTA-only extract
+is preferable for a first try). Requires osmium CLI on the modern server,
+plus the existing Shapely >=2.1 dependency. This does NOT modify the map,
+routing, water or aeroway databases.
+
+    python3 buildings.py gta.osm.pbf gta-buildings.sqlite
+
+Then append this option to your existing mapserver.py command:
+
+    --building-cache gta-buildings.sqlite
+
+An existing destination is protected; specify --replace to regenerate it.
+The importer accepts tagged GeoJSON or GeoJSON sequence as an alternative.
+It streams OSM building polygons via osmium tags-filter/export, including
+multipolygon courtyards. Height is taken from height, then building:levels
+(3.2m/storey + 1m), otherwise a conservative estimate based on type.
+Building:part geometries and roof shapes are deliberately not modelled yet.
+
+The CN Tower is a built-in approximate low-polygon landmark even with no
+building cache. Use a bare-earth DTM rather than a surface model (DSM), if
+possible: a DSM contains existing building elevations and can double-count
+their height. No collision model, facade textures, or accurate building
+roof geometry is provided.
+
+Install the viewer in PATH or in the directory from which you run Retromap.
+
+In Retromap press **X** over any point on the displayed map.
+**Shift+X** launches at the active marker, or the displayed map centre if
+there is no marker. The same host and TCP port are passed automatically,
+and the existing map stays open. Set RETROVIEW to a path to the executable
+or a shell wrapper if you want custom viewer options (no shell evaluation
+by Retromap).
+
+    RETROVIEW=/home/me/bin/retroview ./retromap -h my-map-server
+
+Use a venv if your distribution requires it. Shapely is used only for
+SCENE processing; rasterio is required only for GeoTIFF terrain.
+
+A convenient first Toronto DEM is the Copernicus GLO-30 tile:
+
+    tile=Copernicus_DSM_COG_10_N43_00_W080_00_DEM
+    curl -fLO "https://copernicus-dem-30m.s3.amazonaws.com/$tile/$tile.tif"
+    python3 mapserver.py ontario-latest.osm.pbf --cache YOUR_EXISTING_CACHE --routing --dem "$tile.tif"
+
+Retain your prior bind, routing, aircraft, port, geocoding and cache options.
+Do not rename your original cache. Only an aeroway sidecar and a refreshed
+water sidecar are created; base geometry and routing remain untouched.
+Use any local elevation GeoTIFF/VRT in metres with known CRS. The Copernicus
+raster is a surface model (includes vegetation/building elevation); a
+CanElevation bare-earth DTM is an even better choice. No DEM is bundled.
+For flight beyond the single tile, use a DEM mosaic (gdalbuildvrt).
+
+Without --dem SCENE remains flat, but rivers and aeroways still work. If a
+configured DEM does not cover an entire tile, the server returns an error
+rather than inventing heights. The viewer holds the last valid scene. For
+a synthetic test without geographic data:
+
+    python3 mapserver.py --demo --demo-terrain
+    ./retroview -h localhost
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| -h host | 127.0.0.1 | Map server |
+| -p port | 8765 | TCP port |
+| -c lat lon | 43.75 -79.58 | Starting camera position |
+| -s metres | 50000 | Cached square scene width, 400–200000 m |
+| -k quality | 32 | Adaptive terrain density, 4–112; smaller is faster |
+| -a metres | 100 | Camera altitude above local ground |
+| -y degrees | 0 | Compass heading (0 north) |
+| -t degrees | 15 | Downward pitch (-10 to 88) |
+| -d metres | 35% of span | Far depth plane |
+| -g width height | 640 480 | Initial window |
+| -r pixels | 3072 | Virtual resolution, legacy MAP only |
+| --centroid-order | off | Restore 0.5-style centroid ordering for comparison |
+| --no-buildings | off | Request SCENEMR without buildings, compatible with 0.24 |
+| --uniform | off | Use 0.3 uniform terrain + feature LOD, old 12 km/48 defaults |
+| --full-detail | off | Use old SCENE request without LOD; old defaults |
+| --legacy-map | off | Use old flat MAP protocol instead of SCENE |
+| --dump | | Fetch/validate/count without X |
+| --selftest | | Headless tests |
+
+Try the following on the 486 first:
+
+    ./retroview -h my-map-server -s 50000 -k 32 -d 20000 -a 900 -t 20
+
+For a regional view (requires a larger DEM mosaic):
+
+    ./retroview -h my-map-server -s 100000 -k 32 -d 40000 -a 1500 -t 15
+
+For finer close-up terrain use -k 48 or -k 64. Adaptive tiles may be as
+large as 200 km, with -d at most 40% of -s. Older uniform modes remain
+limited to 50 km. DEM must cover all sampled terrain vertices. The true
+horizon is not simulated (flat-earth projection, no earth curvature).
+
+### Buildings and landmarks
+
+SCENE3 includes independent explicit 3D object faces after the SCENE2
+terrain/overlay stream. No additional GIS dependencies on the viewer.
+Building visibility range depends on its height:
+
+| Height | Max ground distance |
+|---|---:|
+| Under 30 m | 700 m |
+| 30–80 m | 3 km |
+| 80–150 m | 12 km |
+| 150 m and above | 30 km |
+
+The server retains a margin for cache movement and prioritizes candidates
+by height divided by distance + 100m. Roofs are flat, walls run down to the
+mesh, courtyards are left open. Far footprints are simplified. Ordinary
+buildings and landmarks are limited to 150 faces per quality unit (4,800
+at -k 32), with additional wire byte and 12,000-face caps. Whole buildings
+are dropped when the remaining budget does not fit. B toggles already
+loaded objects without a network fetch.
+
+Terrain groups remain sorted by camera centroid depth, preserving all
+draped road/water/park ordering. Building faces initially use the same
+centroid ordering, then the viewer constrains them to a drawing position
+relative to the visible terrain groups. A small 16x16 screen-space index
+rejects disjoint projections, and integer polygon intersection tests
+reject false bounding-box overlaps. For each overlapping pair, the
+terrain plane separates the camera and object, or places them on the same
+side. If that test is inconclusive, depth intervals and the object's plane
+provide additional constraints. A building above flat terrain no longer
+gets overwritten simply because a large triangle's centroid is nearer.
+Known hill occluders are retained if constraints conflict.
+
+P switches between plane-aware and old centroid ordering in the running
+viewer. --dump reports the number of overlapping pairs, moved object faces,
+and incompatible constraints. Back-facing walls are culled in both modes.
+This remains a painter algorithm, not a Z-buffer: intersecting or
+nonplanar polygons, incompatible terrain order constraints, and
+building-vs-building occlusion can still produce artifacts. No server,
+wire protocol or cache changes required.
+
+The first landmark is a stylized CN Tower, located near
+43.64256, -79.38709 and 553 m high. Its position and proportions are
+approximate, and the OSM tower footprint is suppressed to avoid duplication.
+
+### Adaptive terrain
+
+Quadtree squares subdivide according to nearest ground distance from the
+cache centre. The target cell width is max(90 m, 0.18 * distance) * 48/k,
+rounded down to a dyadic cell size. Fine/coarse edges are stitched by
+inserting all neighbouring edge vertices; shared vertex heights prevent
+terrain cracks. The server clips roads and other overlays to the exact
+quantized triangles. Overlay XY coordinates use each triangle's bounding
+rectangle, preserving near-road precision even on a very large tile.
+Terrain uses shared 16-bit tile-relative XY and signed centimetre heights.
+The viewer interpolates AGL on the same triangle.
+
+Terrain face counts, actual generated mesh at quality 32:
+
+| span | terrain triangles |
+|---|---:|
+| 12 km | 1848 |
+| 50 km | 2744 |
+| 100 km | 3192 |
+| 200 km | 3640 |
+
+Distant line features wholly outside the detailed centre are simplified
+conservatively. Fine/coarse transitions may shift when the cache reloads;
+this is not a persistent tiled terrain cache. The 4 MB protocol cap and
+100,000 overlay cap still apply. Very wide or dense urban scenes may need
+a smaller span or quality.
+
+### Distance-dependent detail
+
+The server queries and clips each feature class to a different radius,
+including a small movement margin, before draping onto the terrain.
+The viewer then skips polygons beyond their class's ground-distance limit
+before projecting them. A long road crossing the boundary is clipped rather
+than disappearing because of its midpoint.
+
+| Feature | Ground distance limit |
+|---|---:|
+| Footpaths | 450 m |
+| Parking | 500 m |
+| Service roads | 650 m |
+| Aprons | 1.2 km |
+| Local/residential roads | 1.6 km |
+| Taxiways | 1.8 km |
+| Secondary roads | 3.5 km |
+| Parks | 4.5 km |
+| Rail | 5 km |
+| Main roads | 8 km |
+| Motorways, runways, water areas, terrain | far plane |
+
+Minor streams and drains are additionally limited on the server. The client
+uses nearest horizontal face bounds, so a polygon that crosses the cutoff
+remains visible. Detail can pop in/out at range boundaries; no texture streaming is implemented. Scenery refreshes
+when the camera moves more than 6% of span (350 m maximum) on either axis.
+Fast movement while a scene fetch is pending can temporarily outpace local
+detail. Small-distance limits are independent of height and far-plane setting.
+
+On a synthetic 100 km road grid with demo terrain, -k 32 and -d 40000:
+3,192 terrain triangles, 2,340 overlay faces, 1,026 visible faces.
+These are geometry counts on a modern machine, not FPS measurements.
+
+## Controls
+
+| Key | Action |
+|---|---|
+| W / S | Fly forward/backward horizontally |
+| A / D or left/right | Turn |
+| Q / E | Strafe |
+| Page Up / Down | Climb/descend |
+| Up / Down | Look down/up |
+| + / - | Speed up/slow down |
+| F | Filled / polygon wireframe |
+| 1–9, 0 | Feature-class visibility |
+| N | Toggle aeroways |
+| B | Toggle buildings and landmarks |
+| P | Toggle plane-aware / centroid ordering |
+| R | Reload |
+| H | Help |
+| Esc | Quit |
+
+The camera follows the terrain at the chosen AGL. Absolute altitude is
+derived from the sampled elevations (in the DEM's vertical datum).
+There is no simulated mass, climb dynamics or collision detection.
+
+## Renderer
+
+- Terrain is a stitched adaptive quadtree mesh (or two-triangle uniform grid), with slope-derived flat shading.
+- Roads, rails, runways, taxiways, closed aprons, closed parks and water
+  are actual filled polygons intersected with the same terrain triangles.
+  Roads are draped, not horizontal ribbons floating through hills.
+- Complete river/lake rings are clipped as areas even when they extend
+  beyond the scenery tile. Known multipolygon island holes are cut out.
+  Incomplete shores and coastlines remain approximate narrow strips.
+  Water surfaces follow the DEM rather than a separately modelled water
+  level. True water heights, nested/ambiguous island topology, missing
+  rings and incomplete regional coastlines are not inferred.
+- Terrain triangles and their associated overlays are drawn together in
+  approximate far-to-near order (centroid depth). Local feature layer order
+  is preserved. This is NOT a fully robust depth buffer: steep terrain
+  can produce incorrect overlap, bridges and tunnels follow the terrain,
+  and tile boundaries may visibly change as a new mesh loads.
+- The server handles expensive GIS geometry operations. Client points use
+  compact floats; projection/frustum clipping uses doubles.
+- XFillPolygon, small palette, backing pixmap, XCopyArea. HUD records
+  draw submissions (including terrain), not completed rendering FPS.
+- Scenery is fetched in the background using the movement margin described above
+  (18% of tile width with --full-detail or --legacy-map). If a fetch fails, the old scene
+  remains. Automatic retries are throttled; R retries explicitly.
+- There are no buildings, textures, airport labels, flight dynamics or
+  individual rail track details.
+
+RetroMap 0.24 understands SCENEMR but not SCENEB; use --no-buildings.
+RetroMap 0.23 understands SCENELOD but not SCENEMR; use --uniform to
+request the old uniform LOD scene. Still older RetroMap servers do not recognise SCENELOD. Use --full-detail to
+request the old SCENE format (with the old 5 km span, 64 grid subdivisions,
+28 degree pitch and 24% far-plane defaults). In full-detail mode, an older
+server returning "ERR expected MAP" automatically falls back to legacy MAP.
+--legacy-map forces that mode. SCENE errors are never silently hidden.
+
+## Tests
+
+    make test
+    ./retroview-dump -h my-map-server --dump
+
+The headless target compiles without X11 headers, exercises the same
+SCENE/MAP decoder, clipping and LOD tests. The 0.5.1 regression checks the actual projection and draw-order interval for a roof above flat terrain, a roof hidden by a hill, non-overlapping screen polygons, and conflicting constraints. Tested headless with GNU89 compilation, AddressSanitizer/UBSan (leak detection unavailable in this environment), and a 0.25 synthetic SCENE3 round trip. The synthetic SCENEMR server round trips at 50, 100 and 200 km and a real synthetic GeoTIFF DEM were also tested. Mesh topology tests check every shared edge and complete coverage. Building height parsing, cache import from GeoJSON sequence, courtyards, visibility filtering, object budget and SCENE3 round trips also pass. PBF import via osmium CLI and graphical X11 rendering/486 throughput remain to be verified on your machine.

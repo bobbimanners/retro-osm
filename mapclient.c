@@ -15,6 +15,9 @@
 #include <netinet/in.h>
 #ifndef HEADLESS
 #include <pthread.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
 #include <fcntl.h>
 #include <sys/select.h>
 #include <X11/Xlib.h>
@@ -36,6 +39,9 @@
 #define ALL_STYLES 0x77feU
 #define SHOWN(k) ((k)==11 || (visible & (1U<<(k))))
 
+#ifndef HEADLESS
+static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
+#endif
 static const char *host="127.0.0.1";
 static int port=8765;
 static int map_timeout=120; /* seconds of network inactivity; still cancellable */
@@ -308,7 +314,14 @@ static int connect_server(int seconds)
     memset(&sa,0,sizeof sa); sa.sin_family=AF_INET;
     sa.sin_port=htons((unsigned short)port);
     memcpy(&sa.sin_addr,he->h_addr_list[0],4);
+#ifndef HEADLESS
+    pthread_mutex_lock(&launch_lock);
+#endif
     fd=socket(AF_INET,SOCK_STREAM,0);
+#ifndef HEADLESS
+    if(fd>=0 && fcntl(fd,F_SETFD,FD_CLOEXEC)<0) { close(fd);fd=-1; }
+    pthread_mutex_unlock(&launch_lock);
+#endif
     if(fd<0) { fail("Cannot open socket"); return -1; }
     if(!register_socket(fd)) { close(fd); fail("Cancelled"); return -1; }
     timeout.tv_sec=seconds; timeout.tv_usec=0;
@@ -1031,7 +1044,7 @@ static void expose(void)
 {
     int w,h,cells,n;
     char first[256];
-    const char *notice=ui_notice[0]?ui_notice:guidance_notice[0]?guidance_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  F: aircraft  Right click: destination";
+    const char *notice=ui_notice[0]?ui_notice:guidance_notice[0]?guidance_notice:route_notice[0]?route_notice:dest_notice[0]?dest_notice:"/: search  O: origin  D/S: route  V: compare  G: directions  F: aircraft  Right click: destination  X: 3D view";
     if(backing) {
         w=displayed.width<ui.width?displayed.width:ui.width;
         h=displayed.height+FOOTER<ui.height+FOOTER?displayed.height+FOOTER:ui.height+FOOTER;
@@ -1302,6 +1315,51 @@ static int pointer_coordinates(int x,int y,double *latitude,double *longitude)
     while(b<-180) b+=360;
     *latitude=a; *longitude=b; return 1;
 }
+/* Start a separate viewer at the displayed location, not a pending map.
+ * No shell: host, port and coordinates are separate arguments. RETROVIEW
+ * can name a custom executable/wrapper; otherwise try PATH then cwd. */
+static void launch_retroview(int x,int y,int chosen)
+{
+    double a,b;
+    const char *program=getenv("RETROVIEW");
+    char la[32],lo[32],po[16],*args[9];
+    int err,custom=program&&*program,initialised=0;
+    pid_t pid;
+    posix_spawn_file_actions_t actions;
+    if(chosen) {
+        if(ui.marker_on) { a=ui.marker_lat;b=ui.marker_lon; }
+        else if(backing) { a=displayed.lat;b=displayed.lon; }
+        else { a=ui.lat;b=ui.lon; }
+    } else if(!pointer_coordinates(x,y,&a,&b)) {
+        snprintf(ui_notice,sizeof ui_notice,"Move pointer over map, then press X");
+        expose();return;
+    }
+    if(!custom)program="retroview";
+    snprintf(la,sizeof la,"%.8f",a);snprintf(lo,sizeof lo,"%.8f",b);
+    snprintf(po,sizeof po,"%d",port);
+    args[0]=(char *)program;args[1]="-h";args[2]=(char *)host;
+    args[3]="-p";args[4]=po;args[5]="-c";args[6]=la;args[7]=lo;args[8]=NULL;
+    err=posix_spawn_file_actions_init(&actions);
+    if(!err) {
+        initialised=1;
+        err=posix_spawn_file_actions_addclose(&actions,ConnectionNumber(dpy));
+    }
+    if(!err)err=posix_spawn_file_actions_addclose(&actions,wakepipe[0]);
+    if(!err)err=posix_spawn_file_actions_addclose(&actions,wakepipe[1]);
+    if(!err) {
+        pthread_mutex_lock(&launch_lock);
+        err=posix_spawnp(&pid,program,&actions,NULL,args,environ);
+        if(err==ENOENT&&!custom) {
+            args[0]="./retroview";
+            err=posix_spawn(&pid,args[0],&actions,NULL,args,environ);
+        }
+        pthread_mutex_unlock(&launch_lock);
+    }
+    if(initialised)posix_spawn_file_actions_destroy(&actions);
+    if(err)snprintf(ui_notice,sizeof ui_notice,"Cannot start RetroView: %.120s (set RETROVIEW)",strerror(err));
+    else snprintf(ui_notice,sizeof ui_notice,"RetroView launched at %.5f %.5f",a,b);
+    expose();
+}
 static int center_pointer(int x,int y)
 {
     double a,b;
@@ -1447,10 +1505,11 @@ static int gui(void)
     if(pthread_create(&thread,NULL,worker,NULL)!=0) { fprintf(stderr,"Cannot start render worker\n"); return 1; }
     xfd=ConnectionNumber(dpy); fdmax=xfd>wakepipe[0]?xfd:wakepipe[0];
     XSelectInput(dpy,win,ExposureMask|KeyPressMask|StructureNotifyMask|ButtonPressMask|ButtonReleaseMask);
-    XStoreName(dpy,win,"RetroMap 0.22");
+    XStoreName(dpy,win,"RetroMap 0.23");
     XMapWindow(dpy,win);
     refresh();
     while(!quit) {
+        while(waitpid(-1,NULL,WNOHANG)>0) {}
         if(aircraft_on && backing && !active_job && !search_mode && !drag &&
            same_map(&ui,&displayed) && time(NULL)>=air_due) {
             air_due=time(NULL)+air_poll;
@@ -1549,6 +1608,7 @@ static int gui(void)
             }
             else if(key==XK_c) { ui.route_id=0; step_count=0; guidance_notice[0]=0; route_notice[0]=0; redraw(); }
             else if(key==XK_m) { ui.marker_on=0; dest_set=0; dest_notice[0]=0; redraw(); }
+            else if(key==XK_x) launch_retroview(ev.xkey.x,ev.xkey.y,(ev.xkey.state&ShiftMask)!=0);
             else if(key==XK_i) lookup_pointer(ev.xkey.x,ev.xkey.y);
             else if(key==XK_p) changed=center_pointer(ev.xkey.x,ev.xkey.y);
             else if(key==XK_r) submit(JOB_MAP,1,0,0);

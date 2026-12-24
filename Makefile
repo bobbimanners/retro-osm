@@ -3,7 +3,7 @@ CFLAGS = -O2 -Wall -Wextra
 X11INC =
 X11LIB = -lX11
 
-all: retromap
+all: retromap retroview
 
 retromap: mapclient.c
 	$(CC) $(CFLAGS) $(X11INC) -o $@ mapclient.c $(X11LIB) -lm -pthread
@@ -12,7 +12,14 @@ retromap: mapclient.c
 mapdump: mapclient.c
 	$(CC) $(CFLAGS) -DHEADLESS -o $@ mapclient.c -lm
 
-test: mapdump
+retroview: retroview.c
+	$(CC) $(CFLAGS) $(X11INC) -o $@ retroview.c $(X11LIB) -lm -pthread
+
+retroview-dump: retroview.c
+	$(CC) $(CFLAGS) -DHEADLESS -o $@ retroview.c -lm -pthread
+
+test: mapdump retroview-dump
+	./retroview-dump --selftest
 	python3 test_map.py
 	python3 test_routing.py
 	python3 test_aircraft.py
@@ -21,3 +28,4 @@ test: mapdump
 
 clean:
 	rm -f retromap mapdump
+	rm -f retroview retroview-dump

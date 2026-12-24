@@ -1272,15 +1272,15 @@ class Handler(socketserver.StreamRequestHandler):
                                                   getattr(self.server,"dem",None),hillshade=cmd=="ELEV2")
                 if not self.disconnected(): self.wfile.write(reply)
                 return
-            if line.startswith(b"SCENE "):
+            if line.startswith((b"SCENE ",b"SCENELOD ",b"SCENEMR ",b"SCENEB ")):
                 import scenery
-                _,lat,lon,span,grid=line.decode("ascii").split()
+                cmd,lat,lon,span,grid=line.decode("ascii").split()
                 try:
                     payload=scenery.compile_scene(self.server.map,float(lat),float(lon),float(span),int(grid),
-                                                  getattr(self.server,"dem",None),self.disconnected)
+                                                  getattr(self.server,"dem",None),self.disconnected,lod=cmd!="SCENE",adaptive=cmd in ("SCENEMR","SCENEB"),objects=cmd=="SCENEB")
                 except Exception as e:
                     raise ValueError("SCENE: "+str(e)) from e
-                if payload is not None: self.wfile.write(f"SCENE1 {len(payload)}\n".encode("ascii")+payload)
+                if payload is not None: self.wfile.write(f"SCENE{3 if cmd=='SCENEB' else 2 if cmd=='SCENEMR' else 1} {len(payload)}\n".encode("ascii")+payload)
                 return
             if line.startswith((b"AIR ",b"AIR2 ")):
                 source=getattr(self.server,"aircraft",None)
@@ -1405,6 +1405,7 @@ def main():
     air.add_argument("--aircraft-demo",action="store_true",help="Enable synthetic aircraft, no network")
     p.add_argument("--opensky-credentials",help="OAuth client credentials JSON, server only")
     p.add_argument("--opensky-interval",type=int,help="Seconds between OpenSky requests (default 240/30, minimum 10/5 anonymous/authenticated)")
+    p.add_argument("--building-cache",help="Optional separate building SQLite cache (buildings.py)")
     args=p.parse_args()
     if bool(args.file)==args.demo:
         p.error("supply either a map file or --demo")
@@ -1439,6 +1440,11 @@ def main():
     with Server((args.bind,args.port),Handler) as server:
         server.dem=dem
         server.map=data
+        if args.building_cache:
+            from buildings import BuildingCache
+            try:data.buildings=BuildingCache(args.building_cache)
+            except (OSError,ValueError,sqlite3.Error) as e:p.error(str(e))
+            print("Building cache enabled",flush=True)
         server.aircraft=source
         print("Aircraft overlay: "+("OpenSky (on demand)" if args.opensky else "synthetic" if args.aircraft_demo else "disabled"),flush=True)
         server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
