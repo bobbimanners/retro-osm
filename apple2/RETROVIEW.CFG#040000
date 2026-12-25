@@ -1,0 +1,24 @@
+slot=5
+#mode=dhcp
+mac=02:52:4d:00:00:01
+
+mode=static
+ip=192.168.10.120
+mask=255.255.255.0
+gateway=192.168.10.2
+dns=192.168.10.2
+
+server=192.168.10.3
+port=8765
+
+lat_e6=43750000
+lon_e6=-79580000
+span=6000
+
+# RetroView camera settings
+altitude=150
+heading=0
+pitch=15
+quality=16
+line_budget=1200
+step=100

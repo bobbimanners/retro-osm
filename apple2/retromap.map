@@ -81,15 +81,15 @@
     20b6     20b6        0     1                 __after_main
     20b9     20b9        0     1         _fini = .
     20b9     20b9        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    20ba     20ba       42     1         /tmp/auxcopy-dbaef4.o:(.text)
+    20ba     20ba       42     1         /tmp/auxcopy-ec9c9d.o:(.text)
     20ba     20ba        0     1                 copy_aux
-    20fc     20fc       5d     1         /tmp/configio-e4aa6e.o:(.text)
+    20fc     20fc       5d     1         /tmp/configio-a0e17e.o:(.text)
     20fc     20fc        0     1                 config_read
     2135     2135        0     1                 cfg_ok
     2137     2137        0     1                 cfg_save
     214d     214d        0     1                 cfg_closed
     214e     214e        0     1                 cfg_done
-    2159     2159       33     1         /tmp/w5100io-1f043a.o:(.text)
+    2159     2159       33     1         /tmp/w5100io-5392dc.o:(.text)
     2159     2159        0     1                 wiz_set_slot
     2163     2163        0     1                 wiz_get_mode
     216a     216a        0     1                 wiz_set_mode
@@ -178,7 +178,7 @@
     351c     351c        0     1         __init_array_end = .
     351c     351c        0     1         __fini_array_start = .
     351c     351c        0     1         __fini_array_end = .
-    351c     351c      971     1 .rodata
+    351c     351c      97e     1 .rodata
     351c     351c        7     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.rodata.quit_params)
     351c     351c        0     1                 quit_params
     3523     3523       34     1         RETROMAP.SYSTEM.lto.o:(.rodata.main)
@@ -191,15 +191,16 @@
     3d87     3d87       fc     1                 letters
     3e83     3e83        3     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph)
     3e86     3e86        7     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph.1)
-    3e8d     3e8d       36     1 .data
-    3e8d     3e8d        0     1         __data_start = .
-    3e8d     3e8d       1e     1         /tmp/configio-e4aa6e.o:(.data)
-    3e8d     3e8d        0     1                 config_stage
-    3e8e     3e8e        0     1                 cfg_name
+    3e8d     3e8d        d     1         RETROMAP.SYSTEM.lto.o:(.rodata.config_filename)
+    3e8d     3e8d        d     1                 config_filename
+    3e9a     3e9a       29     1 .data
+    3e9a     3e9a        0     1         __data_start = .
+    3e9a     3e9a       11     1         /tmp/configio-a0e17e.o:(.data)
+    3e9a     3e9a        0     1                 config_stage
     3e9b     3e9b        0     1                 cfg_open
     3ea1     3ea1        0     1                 cfg_read
     3ea9     3ea9        0     1                 cfg_close
-    3eab     3eab        1     1         /tmp/w5100io-1f043a.o:(.data)
+    3eab     3eab        1     1         /tmp/w5100io-5392dc.o:(.data)
     3eab     3eab        0     1                 wiz_index
     3eac     3eac        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
     3eac     3eac        2     1                 visible
@@ -316,5 +317,5 @@
        0        0      ed0     4         <internal>:(.symtab)
        0        0       9a     1 .shstrtab
        0        0       9a     1         <internal>:(.shstrtab)
-       0        0      9ba     1 .strtab
-       0        0      9ba     1         <internal>:(.strtab)
+       0        0      9c1     1 .strtab
+       0        0      9c1     1         <internal>:(.strtab)

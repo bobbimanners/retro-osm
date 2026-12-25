@@ -46,7 +46,7 @@ void gfx_pixel(uint16_t x,uint8_t y,uint8_t on)
     else p=screens+SHADOW_HIGH_BYTES+offset;
     if(on) *p|=m; else *p&=(uint8_t)~m;
 }
-static void line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
+void gfx_line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style)
 {
     int16_t x=x0,y=y0,dx=(int16_t)x1-x,dy=(int16_t)y1-y,sx=1,sy=1,err,e2;
     uint8_t phase=0,on;
@@ -165,7 +165,7 @@ __attribute__((section(".hightext"),noinline)) int map_render(uint16_t length,ui
             map_lines++; map_vertices+=(uint16_t)n;
             while(--n) {
                 if(!point(&x1,&y1)) return 0;
-                if(draw) line(x,y,x1,y1,(uint8_t)style);
+                if(draw) gfx_line(x,y,x1,y1,(uint8_t)style);
                 x=x1; y=y1;
             }
         } else if(op==2) {

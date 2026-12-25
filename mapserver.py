@@ -1277,6 +1277,14 @@ class Handler(socketserver.StreamRequestHandler):
             line=self.rfile.readline(257)
             if not line.endswith(b"\n") or len(line)>256:
                 raise ValueError("request too long or incomplete")
+            if line.startswith(b"A2VIEW "):
+                try:
+                    import a2view
+                    reply=a2view.reply(self.server,line,self.disconnected)
+                except Exception as e:
+                    raise ValueError("A2VIEW: "+str(e)) from e
+                if reply is not None and not self.disconnected(): self.wfile.write(reply)
+                return
             if line.startswith((b"ELEV ",b"ELEV2 ")):
                 import elevation
                 cmd,lat,lon,span,w,h=line.decode("ascii").split()

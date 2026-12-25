@@ -13,6 +13,8 @@ int main(void)
     char dhcp[]="mode=dhcp\nserver=1.2.3.4";
     char bom[]="\xef\xbb\xbf" "server=1.2.3.4\r\nmode=dhcp\r\x1a" "ignored";
     char hibit[]="server=1.2.3.4\x8d" "mode=dhcp";
+    extern const uint8_t config_filename[];
+    assert(config_filename[0]==12 && !memcmp(config_filename+1,"RETROMAP.CFG",12));
     assert(config_parse(bom)); assert(cfg.dhcp);
     assert(config_parse(hibit)); assert(cfg.dhcp);
     assert(config_parse(text));

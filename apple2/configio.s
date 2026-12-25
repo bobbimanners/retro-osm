@@ -1,6 +1,7 @@
         .text
         .globl config_read
         .globl config_stage
+        .globl config_filename
 /* The SDK or system launcher may mark all program pages protected.
  * Release only the two reserved 1K graphics-buffer ranges during
  * MLI I/O. Preserve their original bitmap bytes on the HW stack.
@@ -59,12 +60,9 @@ cfg_done:
         .data
 config_stage:
         .byte 0
-cfg_name:
-        .byte 12
-        .ascii "RETROMAP.CFG"
 cfg_open:
         .byte 3
-        .word cfg_name
+        .word config_filename
         .word $4000
         .byte 0
 cfg_read:

@@ -1,6 +1,15 @@
 #include "config.h"
 #include <string.h>
 Config cfg;
+/* ProDOS MLI pathname (length-prefixed, no terminator). The shared assembly
+ * loader uses this externally visible symbol for whichever SYS is linked. */
+#ifdef A2_VIEWER
+#define CONFIG_NAME "RETROVIEW.CFG"
+const uint8_t config_filename[14] __attribute__((used)) = "\x0d" CONFIG_NAME;
+#else
+#define CONFIG_NAME "RETROMAP.CFG"
+const uint8_t config_filename[13] __attribute__((used)) = "\x0c" CONFIG_NAME;
+#endif
 const char *config_error;
 extern uint8_t config_read(void);
 extern uint8_t config_stage;
@@ -77,7 +86,17 @@ static HIGH int field(const char *k,const char *v)
     else if(!strcmp(k,"port")) { if(!num(v,&n)||n<1||n>65535L)return 0;cfg.port=(uint16_t)n; }
     else if(!strcmp(k,"lat_e6")) { if(!num(v,&n)||n<-85051128L||n>85051128L)return 0;cfg.lat=n; }
     else if(!strcmp(k,"lon_e6")) { if(!num(v,&n)||n<-180000000L||n>180000000L)return 0;cfg.lon=n; }
+#ifdef A2_VIEWER
+    else if(!strcmp(k,"span")) { if(!num(v,&n)||n<2000||n>50000L)return 0;cfg.span=n; }
+    else if(!strcmp(k,"altitude")) { if(!num(v,&n)||n<5||n>5000)return 0;cfg.altitude=n; }
+    else if(!strcmp(k,"heading")) { if(!num(v,&n)||n<0||n>359)return 0;cfg.heading=n; }
+    else if(!strcmp(k,"pitch")) { if(!num(v,&n)||n<-10||n>80)return 0;cfg.pitch=n; }
+    else if(!strcmp(k,"quality")) { if(!num(v,&n)||n<4||n>48)return 0;cfg.quality=n; }
+    else if(!strcmp(k,"line_budget")) { if(!num(v,&n)||n<100||n>2400)return 0;cfg.line_budget=n; }
+    else if(!strcmp(k,"step")) { if(!num(v,&n)||n<10||n>1000)return 0;cfg.step=n; }
+#else
     else if(!strcmp(k,"span")) { if(!num(v,&n)||n<10||n>10000000L)return 0;cfg.span=n; }
+#endif
     else return 0;
     return 1;
 }
@@ -100,6 +119,10 @@ HIGH int config_parse(char *p)
     cfg.mask[0]=cfg.mask[1]=cfg.mask[2]=255;
     cfg.mac[0]=2;cfg.mac[1]=0x52;cfg.mac[2]=0x4d;cfg.mac[5]=1;
     cfg.lat=43750000L;cfg.lon=-79580000L;cfg.span=6000;
+#ifdef A2_VIEWER
+    cfg.altitude=150;cfg.heading=0;cfg.pitch=15;cfg.quality=16;
+    cfg.step=100;cfg.line_budget=1200;
+#endif
     while(*p) {
         line=p;
         while(*p && *p!='\r' && *p!='\n') ++p;
@@ -133,6 +156,6 @@ HIGH int config_load(void)
         msg[15]=digits[i>>4]; msg[16]=digits[i&15];
         config_error=msg;return 0;
     }
-    if(p[1023]) { config_error="RETROMAP.CFG TOO LONG";return 0; }
+    if(p[1023]) { config_error=CONFIG_NAME " TOO LONG";return 0; }
     return config_parse(p);
 }

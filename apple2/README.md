@@ -195,3 +195,8 @@ config parsing, DHCP packet fields, DNS compressed-name bounds, bitmap
 labels and major-road continuity. These tests do not emulate
 the W5100, Apple II soft switches, ProDOS loading or the actual 6502
 binary/linker. Those are the next validation steps on real hardware.
+
+## RetroView A2
+
+The same directory now builds the 3D viewer alongside RetroMap. See
+[RETROVIEW.md](RETROVIEW.md) for build, configuration and controls.

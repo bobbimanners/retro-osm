@@ -5,6 +5,9 @@ typedef struct {
     uint8_t slot,dhcp,ip[4],mask[4],gateway[4],dns[4],mac[6],dest[4];
     uint16_t port;
     int32_t lat,lon,span;
+#ifdef A2_VIEWER
+    int32_t altitude,heading,pitch,quality,step,line_budget;
+#endif
     char host[64];
 } Config;
 extern Config cfg;

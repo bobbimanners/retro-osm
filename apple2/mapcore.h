@@ -13,6 +13,7 @@ extern uint8_t shadow_low[SHADOW_LOW_BYTES];
 extern uint16_t map_lines, map_vertices, map_labels;
 void gfx_init(void);
 void gfx_clear(void);
+void gfx_line(uint16_t x0,uint8_t y0,uint16_t x1,uint8_t y1,uint8_t style);
 void gfx_pixel(uint16_t x,uint8_t y,uint8_t on);
 void gfx_text(uint16_t x,uint8_t baseline,const char *s);
 int map_render(uint16_t length,uint16_t visible,uint8_t labels);
