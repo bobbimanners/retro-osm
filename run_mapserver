@@ -15,17 +15,13 @@ if [ "$#" -gt 0 ]; then
     if [ -f "$data/buildings.sqlite" ]; then
         set -- --building-cache "$data/buildings.sqlite" "$@"
     fi
-    exec python3 "$(dirname "$0")/mapserver.py" "$data/map.osm.pbf" \
-        --routing --cache "$data/map.sqlite" --aero-source "$data/aero.osm.pbf" "$@"
+    if [ -f "$data/geocode.sqlite" ]; then
+        set -- --geocode-cache "$data/geocode.sqlite" "$@"
+    fi
+    exec python3 "$(dirname "$0")/mapserver.py" --bind 0.0.0.0 "$data/map.osm.pbf" \
+        --routing --cache "$data/map.sqlite" --aero-source "$data/aero.osm.pbf" "$@" \
+        --geocode-cache "$data/geocode.sqlite" \
+        --opensky --opensky-interval 10 \
+        --opensky-credentials opensky-creds.json 
 fi
 
-./mapserver.py ontario-map.osm.pbf --bind 0.0.0.0 --port 8765 \
-    --nominatim-url https://nominatim.openstreetmap.org/search \
-    --nominatim-countries ca \
-    --opensky --opensky-interval 10 \
-    --opensky-credentials credentials.json \
-    --routing \
-    --cache gta.retromap.sqlite \
-    --aero-source ontario-aero.osm.pbf \
-    --dem "Copernicus_DSM_COG_10_N43_00_W080_00_DEM.tif" \
-    --building-cache buildings.sqlite

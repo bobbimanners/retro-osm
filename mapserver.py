@@ -1199,6 +1199,18 @@ class Geocoder:
         return self.fetch(["reverse",self.reverse_url,a,b],self.reverse_url,params,convert)
 
 
+class LocalFirstGeocoder:
+    """Use an explicitly configured remote provider only for empty local results."""
+    def __init__(self, local, remote):
+        self.local, self.remote = local, remote
+
+    def search(self, query):
+        return self.local.search(query) or self.remote.search(query)
+
+    def reverse(self, lat, lon):
+        return self.local.reverse(lat, lon) or self.remote.reverse(lat, lon)
+
+
 def a2_view(data, lat_e6, lon_e6, span, dx, dy, zoom, cancelled=None, rotated=False, route=None):
     """Server-side viewport arithmetic for clients without floating point.
     dx/dy count quarter screen widths/heights; positive dy is north.
@@ -1322,14 +1334,14 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             if line.startswith(b"REVERSE "):
                 if self.server.geocoder is None:
-                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                    raise ValueError("Search disabled; configure --geocode-cache or --nominatim-url")
                 _,a,b=line.decode("ascii").split()
                 label=self.server.geocoder.reverse(float(a),float(b))
                 self.wfile.write(("ADDRESS "+label+"\n").encode("ascii"))
                 return
             if line.startswith(b"A2FIND "):
                 if self.server.geocoder is None:
-                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                    raise ValueError("Search disabled; configure --geocode-cache or --nominatim-url")
                 rows=self.server.geocoder.search(line[7:].decode("ascii").strip())
                 # Same cached lookup as FIND, integer microdegrees and short
                 # two-line labels for a 40-column machine.
@@ -1340,7 +1352,7 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             if line.startswith(b"FIND "):
                 if self.server.geocoder is None:
-                    raise ValueError("Search disabled on server; configure --nominatim-url")
+                    raise ValueError("Search disabled; configure --geocode-cache or --nominatim-url")
                 rows=self.server.geocoder.search(line[5:].decode("utf-8").strip())
                 reply="FOUND %d\n"%len(rows)
                 for lat,lon,span,label in rows:
@@ -1396,6 +1408,7 @@ def main():
     p.add_argument("--demo-terrain",action="store_true",help="Synthetic hills with --demo")
     p.add_argument("--bind",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--geocode-cache",help="Local offline geocoding SQLite cache (geocode.py)")
     p.add_argument("--nominatim-url",help="Explicitly enable a Nominatim search endpoint (see README policy)")
     p.add_argument("--nominatim-reverse-url",help="Override reverse endpoint (normally inferred from /search)")
     p.add_argument("--nominatim-contact",default="",help="Optional contact in identifying HTTP User-Agent")
@@ -1453,8 +1466,17 @@ def main():
             print("Building cache enabled",flush=True)
         server.aircraft=source
         print("Aircraft overlay: "+("OpenSky (on demand)" if args.opensky else "synthetic" if args.aircraft_demo else "disabled"),flush=True)
-        server.geocoder=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
-        print("Online search "+("enabled (configured endpoint; user submissions only)" if server.geocoder else "disabled"),flush=True)
+        try:
+            online=Geocoder(args.nominatim_url,args.search_cache,args.nominatim_contact,args.nominatim_countries,args.nominatim_reverse_url) if args.nominatim_url else None
+            local=None
+            if args.geocode_cache:
+                from geocode import OfflineGeocoder
+                local=OfflineGeocoder(args.geocode_cache)
+            server.geocoder=LocalFirstGeocoder(local,online) if local and online else local or online
+        except (ImportError,OSError,ValueError,sqlite3.Error) as e:
+            p.error(str(e))
+        print("Search: "+("offline with explicit Nominatim fallback" if local and online else
+                          "offline" if local else "Nominatim (configured endpoint; user submissions only)" if online else "disabled"),flush=True)
         print("RetroMap 0.22 listening on %s:%d"%(args.bind,args.port),flush=True)
         try:
             server.serve_forever()

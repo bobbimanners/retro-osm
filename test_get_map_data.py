@@ -100,14 +100,15 @@ class RegionTests(unittest.TestCase):
             xml = root / "sample.osm"
             xml.write_text("""<osm version="0.6" generator="test">
               <bounds minlat="43.7" minlon="-80.1" maxlat="43.8" maxlon="-79.9"/>
-              <node id="1" lat="43.75" lon="-80.0"/>
+              <node id="1" lat="43.75" lon="-80.0"><tag k="addr:housenumber" v="42"/><tag k="addr:street" v="Sample Street"/></node>
               <node id="2" lat="43.751" lon="-80.0"/>
               <node id="3" lat="43.751" lon="-79.999"/>
               <node id="4" lat="43.75" lon="-79.999"/>
-              <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/></way>
+              <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="name" v="Sample Street"/></way>
               <way id="2"><nd ref="2"/><nd ref="3"/><tag k="aeroway" v="runway"/></way>
               <way id="3"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
                 <tag k="building" v="yes"/></way>
+              <way id="4"><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="name" v="Second Avenue"/></way>
             </osm>""")
             source = root / "source.pbf"
             subprocess.run(["osmium","cat",str(xml),"-o",str(source)], check=True)
@@ -123,9 +124,25 @@ class RegionTests(unittest.TestCase):
                 self.assertTrue(path.is_file(), path)
             with sqlite3.connect(files[-1]) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM building").fetchone()[0], 1)
+            from geocode import OfflineGeocoder
+            geo = OfflineGeocoder(out / "geocode.sqlite")
+            try:
+                self.assertIn("42 Sample Street",geo.search("42 Sample St")[0][3])
+                self.assertIn("Sample Street & Second Avenue",geo.search("Sample St & Second Ave")[0][3])
+            finally:
+                geo.db.close()
+            files.append(out / "geocode.sqlite")
             before = [p.stat().st_mtime_ns for p in files]
             subprocess.run(cmd, check=True)
             self.assertEqual([p.stat().st_mtime_ns for p in files], before)
+            # An existing installation can build only the offline geocoder.
+            geo_only = root / "only-geocode"
+            subprocess.run([sys.executable,str(HERE / "get_map_data"),"ontario",
+                            "--source",str(source),"--output",str(geo_only),
+                            "--geocode-only"],check=True)
+            self.assertTrue((geo_only / "geocode.sqlite").is_file())
+            self.assertFalse((geo_only / "map.sqlite").exists())
+            self.assertFalse((geo_only / "terrain.vrt").exists())
 
 
 if __name__ == "__main__":

@@ -203,10 +203,14 @@ def main():
     p.add_argument("--tile-cache", type=Path, default=Path("data/dem-tiles"),
                    help="Shared DEM tile directory (default data/dem-tiles)")
     p.add_argument("--dem-only", action="store_true", help="Only build the DEM mosaic")
+    p.add_argument("--geocode-only", action="store_true", help="Only build the offline geocoder")
+    p.add_argument("--no-geocode", action="store_true", help="Omit offline geocoder")
     p.add_argument("--no-dem", action="store_true")
     p.add_argument("--no-buildings", action="store_true")
     p.add_argument("--no-cache", action="store_true", help="Leave map/shoreline/aeroway cache creation until server startup")
     args = p.parse_args()
+    if args.geocode_only and (args.dem_only or args.no_geocode):
+        p.error("--geocode-only conflicts with --dem-only/--no-geocode")
     if args.dem_only and args.no_dem:
         p.error("--dem-only and --no-dem conflict")
     if args.source and args.refresh:
@@ -221,7 +225,7 @@ def main():
     required = []
     if not args.dem_only or not args.dem_bounds:
         required.append("osmium")
-    if not args.no_dem:
+    if not args.no_dem and not args.geocode_only:
         required.extend(("curl", "gdalbuildvrt"))
     if need_source and not args.source:
         required.append("curl")
@@ -257,6 +261,15 @@ def main():
     aero_pbf = out / "aero.osm.pbf"
     cache = out / "map.sqlite"
     building_cache = out / "buildings.sqlite"
+    geocode_cache = out / "geocode.sqlite"
+    if not args.dem_only and not args.no_geocode:
+        if source in (map_pbf, aero_pbf):
+            raise ValueError("Geocoder requires the unfiltered source")
+        stage(geocode_cache, [source, HERE / "geocode.py"], ["geocode-v2"],
+              lambda tmp: run(sys.executable, HERE / "geocode.py", source, tmp, "--replace"))
+    if args.geocode_only:
+        print(f"Geocoder ready: {geocode_cache}")
+        return
     if not args.dem_only:
         if source in (map_pbf, aero_pbf):
             raise ValueError("Source must be the unfiltered PBF, not a derived output")
@@ -277,6 +290,8 @@ def main():
                "--cache", str(cache), "--aero-source", str(aero_pbf)]
         if not args.no_buildings:
             cmd += ["--building-cache", str(building_cache)]
+        if not args.no_geocode:
+            cmd += ["--geocode-cache", str(geocode_cache)]
         if not args.no_dem:
             cmd += ["--dem", str(dem)]
         print("\nStart the server with:\n  " + shlex.join(cmd))

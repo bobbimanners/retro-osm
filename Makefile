@@ -25,6 +25,7 @@ test: mapdump retroview-dump
 	python3 test_aircraft.py
 	python3 test_elevation.py
 	python3 test_get_map_data.py
+	python3 test_geocode.py
 	$(MAKE) -C apple2 test
 
 clean:

@@ -50,6 +50,7 @@ during map filtering. By default the script prepares these files under
 | map.sqlite.water.sqlite | Water relation/shoreline cache |
 | map.sqlite.aero.sqlite | Aeroway cache |
 | buildings.sqlite | Building footprints and spatial index |
+| geocode.sqlite | Offline address, street, place and intersection search |
 | terrain.vrt | Virtual mosaic of local DEM tiles |
 
 Start the server, with optional usual arguments:
@@ -57,8 +58,9 @@ Start the server, with optional usual arguments:
     ./run_mapserver data/north-america/canada/ontario --bind 0.0.0.0
     ./run_mapserver data/north-america/us/new-york --nominatim-countries us
 
-The new region-directory form of `run_mapserver` does not automatically
-enable Nominatim or OpenSky; add your usual options explicitly if wanted.
+The new region-directory form of `run_mapserver` automatically loads the
+offline geocoder if present. It does not automatically enable Nominatim
+or OpenSky; add your usual options explicitly if wanted.
 The original argument-less launcher remains unchanged. The preparation
 script also prints the equivalent full server command. Client protocols
 and cache formats are unchanged.
@@ -77,7 +79,7 @@ DEM without reimporting anything, use:
 
 Then change the DEM argument in your existing server command to
 `--dem terrain.vrt`.
-For a map-only machine, add `--no-dem --no-buildings`. To delay the potentially
+For a map-only machine, add `--no-dem --no-buildings --no-geocode`. To delay the potentially
 RAM-intensive SQLite import until server startup, add `--no-cache`.
 `mapserver.py --prepare-only` can also build the three map-side caches
 without binding a socket, given a map file, `--cache`, and the normal
@@ -347,14 +349,14 @@ Or test with the synthetic grid:
 The route graph is built during import, before the listening message. This
 adds startup time and RAM consumption proportional to the road network;
 start with the GTA rather than all Ontario. No OSRM, external route API,
-or additional Python package is used. Nominatim remains optional for finding
-addresses. If you omit --routing, the map and search work as before.
+or additional Python package is used. The optional offline geocoder or
+Nominatim can find addresses. If you omit --routing, the map and search work as before.
 
 In the X11 client:
 
 1. Find or pan to your starting point (map centre), then press O.
 2. Right-click the destination to set an explicit endpoint (and look up its
-   address if Nominatim is configured). Search selection also sets the
+   address if a geocoder is configured). Search selection also sets the
    destination; otherwise the current centre is used. M clears the explicit
    destination/marker. The endpoint is retained when the route overview fits.
 3. Press D (fastest) or S (shortest), or V to compute both and compare totals
@@ -708,10 +710,85 @@ The C code avoids external dependencies other than libc, libm, pthreads and Xlib
 It is written in C89 style with POSIX sockets and snprintf. A real
 Slackware 8.1 build has not been tested.
 
+## Offline place/address lookup
+
+The geocoder is an independent SQLite sidecar built from the **unfiltered**
+OSM extract, with FTS5 full-text search and an R-tree spatial index. A full
+regional `get_map_data` run creates it automatically. For an existing
+installation, there is no need to rebuild map, routing, building or DEM data:
+
+    ./get_map_data ontario --source ontario-latest.osm.pbf --geocode-only --output .
+
+Or build the sidecar directly:
+
+    python3 geocode.py ontario-latest.osm.pbf geocode.sqlite
+
+Add `--geocode-cache geocode.sqlite` to the normal server command.
+The region-directory launcher automatically enables the database if present.
+Use the existing `/` search dialog, right-click reverse lookup, or Apple II
+search. The FIND, A2FIND and REVERSE protocols have not changed.
+
+Examples (results depend on the OSM data actually mapped):
+
+    ./mapdump --find "23 Sample St, Toronto"
+    ./mapdump --find "Toronto City Hall"
+    ./mapdump --find "Finch Avenue West & Highway 27, Toronto"
+    ./mapdump --reverse 43.65 -79.38
+
+The database indexes explicitly tagged house numbers and street/place names
+from nodes and areas, named roads (including refs and alternative names),
+named places and POIs, and valid administrative boundary polygons. Common
+English street suffixes (including Av/Ave, Crt/Ct) and cardinal directions
+are normalized, accents are ignored in search, and output remains compatible with ASCII retro
+clients. Containing administrative polygons and explicit address locality
+tags disambiguate duplicate street names. Street intersections require a
+shared OSM way-node ID, not simply two lines crossing on a map.
+
+Reverse lookup prioritizes an actual address footprint containing the
+cursor, then very nearby mapped address points/footprints (marked "Near"
+with distance), then nearby named roads/landmarks or containing boundaries.
+An unmatched house number returns a clearly marked street-only result;
+numbers are **never interpolated or guessed**, even if an interpolation
+way is present. Explicit house-number nodes which are endpoints of an
+interpolation way are marked as such, and independent address points or
+addressed polygons take priority. This helps where older interpolation
+anchors conflict with newer individually mapped addresses. Schema-1
+databases remain usable for lookup, but rebuild the geocoder with
+`--geocode-only` to acquire the endpoint metadata. Coverage and correctness
+are limited by the OSM snapshot,
+and incomplete boundary polygons may not supply a locality. A nearby
+address is not necessarily the address at the cursor. The initial version
+does not implement fuzzy typo correction, unit-level addresses, house-number
+ranges, or national postal-address databases.
+
+If every number lookup fails, verify the server's actual `--geocode-cache`
+path and check that the database contains address records (use SQLite's
+read-only mode to avoid accidentally creating an empty file):
+
+    sqlite3 -readonly geocode.sqlite "SELECT kind,count(*) FROM feature GROUP BY kind;"
+
+The build also reports its explicit address count and warns if no addresses
+were imported. Make sure the original **unfiltered** extract was used. The
+geocoder refuses known derived regional map/aeroway PBFs, even when the
+output directory is different.
+
+The modern host needs Python SQLite with FTS5 and R-tree enabled (normally
+included), osmium-tool, and Shapely >= 2.1 (already used for RetroView).
+Preprocessing is a separate filtered export and may take significant disk
+and RAM on a province-scale extract. The runtime database uses a bounded
+SQLite page cache and spatial/text indexes; no complete address index is
+loaded into memory. The database is built atomically and independent of
+existing cache formats. `--no-geocode` skips it on a regional run.
+
+Without `--nominatim-url`, lookups never contact the Internet. If both
+providers are explicitly configured, the local index wins and Nominatim
+is used only when the local result is empty (not for a street-only result).
+To use only Nominatim, omit `--geocode-cache` when starting mapserver.py.
+
 ## Optional online place/address lookup (Nominatim)
 
-Search is disabled by default. The server operator must configure a Nominatim
-search endpoint explicitly. You can use your own local Nominatim instance
+Without an offline cache, search is disabled unless the server operator
+configures a Nominatim search endpoint explicitly. You can use your own local Nominatim instance
 or an appropriate provider. The map data still comes entirely from the
 local OSM extract, not Nominatim.
 
