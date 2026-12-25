@@ -373,7 +373,7 @@ static int decode_mesh(Scene *s,const unsigned char *b,size_t len,int objects,do
                 for(jj=0;jj<count;jj++){
                     if(len-at<4)goto end;
                     k=b[at++];n=b[at++];range=u16(b+at);at+=2;
-                    if(k<OBJSTYLE||k>=NSTYLE||n<3||!range||range>30000||len-at<12*n)goto end;
+                    if(k<OBJSTYLE||k>=NSTYLE||n<3||!range||len-at<12*n)goto end;
                     for(i=0;i<n;i++){
                         double x=s32cm(b+at)*ratio,y=s32cm(b+at+4)*ratio;
                         z=s32cm(b+at+8);at+=12;
