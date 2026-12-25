@@ -39,8 +39,20 @@ RetroView performs Bresenham line drawing locally; 3D projection and
 hidden-line removal remain server-side. No RamWorks required.
 W/S move, A/D turn, Q/E strafe, U/J climb/descend, I/K pitch,
 +/- change movement increment, B buildings, G terrain grid, R redraw,
-? help, X/Esc quit. C cancels pending movement after an error.
+F or / find place/address, ? help, X/Esc quit. C cancels pending movement after an error.
 The config's line_budget controls the number of projected lines (100–2400);
 quality controls scenery density (4–48), span controls tile width (2000–
 50000 m), altitude is AGL, and step is movement in metres. The unified host tests are verified; LLVM-MOS link size
 and Apple II hardware operation still require validation.
+
+## 0.2: place and address search
+
+Press F or /, enter up to 76 characters, and press Return. Select one
+of up to five results with 1–5. Escape cancels without changing the
+current view. Selecting a result moves to its latitude/longitude
+while retaining the viewer's span, AGL altitude, heading, pitch and
+detail settings. Search also works from a scenery error screen.
+
+The viewer and map now share the same A2FIND text UI. Your existing
+offline geocoder (--geocode-cache) or explicitly configured Nominatim
+provider works unchanged. No server update or reindex is required.

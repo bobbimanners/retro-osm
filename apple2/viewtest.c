@@ -4,15 +4,16 @@
 #include <stdio.h>
 const char *net_error,*net_phase;
 uint8_t net_sr,net_ir,config_stage;
-static uint8_t reply[200],sent[128];
+static uint8_t reply[640],sent[128];
 static size_t len,pos;
-static unsigned copied,reads;
+static unsigned copied,reads,opens;
+static const char *keys;
 static uint16_t max_chunk=17;
-uint8_t test_key(void) { return 27; }
+uint8_t test_key(void) { assert(keys && *keys);return (uint8_t)*keys++; }
 uint8_t config_read(void) { return 0; }
 void copy_aux(void) { copied++; }
 int net_init(void) { return 1; }
-int net_open(void) { pos=0;reads=0;return 1; }
+int net_open(void) { pos=0;reads=0;opens++;net_error=0;return 1; }
 int net_send(const uint8_t *p,uint16_t n) {
     assert(n<sizeof sent);memcpy(sent,p,n);sent[n]=0;return 1;
 }
@@ -29,6 +30,10 @@ static void prep(const char *header_text) {
     static const uint8_t lines[]={5,0,0,10,47,0,10,5,50,0,0,50,0,40,5,100,0,20,130,0,50};
     len=strlen(header_text);memcpy(reply,header_text,len);
     memcpy(reply+len,lines,sizeof lines);len+=sizeof lines;
+}
+static void search_reply(const char *r,const char *k)
+{
+    len=strlen(r);assert(len<sizeof reply);memcpy(reply,r,len);keys=k;
 }
 static int pixel(unsigned x,unsigned y) {
     unsigned group=x/7,off=((y&7)<<10)+(((y>>3)&7)<<7)+(y>>6)*40+group/2;
@@ -64,6 +69,34 @@ int main(void)
     reply[len-21+2]=255;assert(!fetch());assert(!strcmp(view_error,"INVALID LINE"));
     prep("ERR DEM does not cover the entire adaptive scene\n");
     assert(!fetch()&&!strncmp(view_error,"ERR DEM",7));
-    puts("A2 config, fragmented line stream, local Bresenham, bank mapping, errors OK");
+    /* Share the existing map search UI; selecting jumps to the location,
+     * not the map's suggested zoom. Fragment the actual reply. */
+    max_chunk=1;
+    forward=100;right=-50;step=50;pitch=15;heading=90;altitude=150;
+    search_reply("FOUND 2\n43642560 -79387090 1500 CN TOWER\n43750000 -79580000 100000 GTA\n",
+                 "CN TOWRX\b\bER\r9" "1");
+    assert(search());assert(!strcmp((char *)sent,"A2FIND CN TOWER\n"));
+    assert(latitude==43642560&&longitude==-79387090);
+    assert(span==6000&&altitude==150&&heading==90&&pitch==15&&step==50&&quality==16);
+    assert(forward==0&&right==0&&copied==3);
+    /* A large geocoder suggested span is valid but ignored by the viewer. */
+    search_reply("FOUND 1\n43750000 -79580000 10000000 TORONTO\n","TORONTO\r1");
+    assert(search()&&span==6000&&latitude==43750000&&longitude==-79580000);
+    {
+        unsigned before=opens;
+        search_reply("","\x1b");assert(!search()&&opens==before);
+    }
+    search_reply("FOUND 1\n43642560 -79387090 1500 CN TOWER\n","CN\r\x1b");
+    assert(!search()&&latitude==43750000&&longitude==-79580000);
+    search_reply("FOUND 0\n","NOWHERE\rX");
+    assert(!search()&&latitude==43750000);
+    search_reply("ERR Search disabled; configure --geocode-cache or --nominatim-url\n","CN\rX");
+    assert(!search()&&latitude==43750000);
+    search_reply("FOUND 1\n90000000 -79387090 1500 INVALID\n","BAD\rX");
+    assert(!search()&&latitude==43750000);
+    search_reply("FOUND 2\n43642560 -79387090 1500 CN TOWER\n","BAD\rX");
+    assert(!search()&&latitude==43750000);
+    puts("A2 config, fragmented lines, local Bresenham, bank mapping and errors OK");
+    puts("A2VIEW search input, selection, preserved camera, cancellation and errors OK");
     return 0;
 }

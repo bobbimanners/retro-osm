@@ -81,15 +81,15 @@
     20b6     20b6        0     1                 __after_main
     20b9     20b9        0     1         _fini = .
     20b9     20b9        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    20ba     20ba       42     1         /tmp/auxcopy-ec9c9d.o:(.text)
+    20ba     20ba       42     1         /tmp/auxcopy-be794f.o:(.text)
     20ba     20ba        0     1                 copy_aux
-    20fc     20fc       5d     1         /tmp/configio-a0e17e.o:(.text)
+    20fc     20fc       5d     1         /tmp/configio-f136b6.o:(.text)
     20fc     20fc        0     1                 config_read
     2135     2135        0     1                 cfg_ok
     2137     2137        0     1                 cfg_save
     214d     214d        0     1                 cfg_closed
     214e     214e        0     1                 cfg_done
-    2159     2159       33     1         /tmp/w5100io-5392dc.o:(.text)
+    2159     2159       33     1         /tmp/w5100io-623898.o:(.text)
     2159     2159        0     1                 wiz_set_slot
     2163     2163        0     1                 wiz_get_mode
     216a     216a        0     1                 wiz_set_mode
@@ -195,12 +195,12 @@
     3e8d     3e8d        d     1                 config_filename
     3e9a     3e9a       29     1 .data
     3e9a     3e9a        0     1         __data_start = .
-    3e9a     3e9a       11     1         /tmp/configio-a0e17e.o:(.data)
+    3e9a     3e9a       11     1         /tmp/configio-f136b6.o:(.data)
     3e9a     3e9a        0     1                 config_stage
     3e9b     3e9b        0     1                 cfg_open
     3ea1     3ea1        0     1                 cfg_read
     3ea9     3ea9        0     1                 cfg_close
-    3eab     3eab        1     1         /tmp/w5100io-5392dc.o:(.data)
+    3eab     3eab        1     1         /tmp/w5100io-623898.o:(.data)
     3eab     3eab        0     1                 wiz_index
     3eac     3eac        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
     3eac     3eac        2     1                 visible

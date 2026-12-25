@@ -1,4 +1,4 @@
-/* RetroView A2 v0.1. ProDOS 8, Enhanced //e, extended 80-col RAM.
+/* RetroView A2 v0.2. ProDOS 8, Enhanced //e, extended 80-col RAM.
  * SDK's ProDOS SYS CRT handles startup/return. No floating point or malloc. */
 #include <stdint.h>
 #include <stddef.h>
@@ -129,7 +129,7 @@ int stream_get(void)
     }
     return rx[rxpos++];
 }
-static int read_header(void)
+static __attribute__((noinline)) int read_header(void)
 {
     uint8_t i=0;
     int c;
@@ -188,7 +188,7 @@ static HIGH int fetch(void)
     p=append(p,"\n");
     view_error="INVALID SERVER REPLY";
     text_mode();textclear();
-    textline(0,"RETROVIEW A2 0.1 - UTHERNET II");
+    textline(0,"RETROVIEW A2 0.2 - UTHERNET II");
     textline(2,"CONNECTING... ESC CANCELS");
     if(!net_open()) { view_error=net_error;goto bad; }
     textline(3,"REQUESTING 3D VIEW...");
@@ -215,17 +215,27 @@ static HIGH int fetch(void)
 bad:
     net_close();return 0;
 }
+/* A2FIND uses the map server's suggested map span on the wire.
+ * Validate it using the map limits, but keep the viewer's current span. */
+static HIGH int parse_view(const char **p,int32_t *r)
+{
+    return parse_number(p,r) && parse_number(p,r+1) && parse_number(p,r+2)
+        && r[0]>=-85051128L && r[0]<=85051128L
+        && r[1]>=-180000000L && r[1]<=180000000L
+        && r[2]>=10 && r[2]<=10000000L;
+}
+#include "a2search.h"
 static HIGH void help(void)
 {
     char *p;
     text_mode();textclear();
-    textline(0,"RETROVIEW A2 0.1");
+    textline(0,"RETROVIEW A2 0.2");
     textline(2,"W/S FORWARD/BACK  A/D TURN");
     textline(3,"Q/E STRAFE  U/J CLIMB/DESCEND");
     textline(4,"I/K PITCH DOWN/UP  +/- MOVE STEP");
     textline(5,"B BUILDINGS  G TERRAIN GRID");
-    textline(6,"R REFRESH  ? HELP  X OR ESC QUIT");
-    textline(7,"ESC CANCELS A NETWORK REQUEST");
+    textline(6,"F FIND  R REFRESH  ? HELP  X QUIT");
+    textline(7,"ESC CANCELS REQUEST OR QUITS");
     p=append(status,"LAT E6 ");number(p,latitude);textline(9,status);
     p=append(status,"LON E6 ");number(p,longitude);textline(10,status);
     p=append(status,"GROUND M ");number(p,ground);textline(11,status);
@@ -268,7 +278,7 @@ int main(void)
         if(!ok) {
             text_mode();textclear();textline(0,"VIEW REQUEST FAILED");
             textline(2,view_error?view_error:"UNKNOWN ERROR");
-            textline(4,"R RETRY  C CANCEL MOVE  X QUIT");
+            textline(4,"F FIND  R RETRY  C CANCEL  X QUIT");
             net_diag();
         }
         for(;;) {
@@ -277,7 +287,15 @@ int main(void)
             if(c=='?') {
                 help();
                 if(ok)graphics_mode();
-                else { textclear();textline(0,"R RETRY  X OR ESC QUIT"); }
+                else { textclear();textline(0,"F FIND  R RETRY  C CANCEL  X QUIT"); }
+                continue;
+            }
+            /* Searching is available even after a scene fetch failed
+             * (e.g. the starting point is outside DEM coverage). */
+            if(c=='F'||c=='/') {
+                if(search())break;
+                if(ok)graphics_mode();
+                else { textclear();textline(0,"F FIND  R RETRY  C CANCEL  X QUIT"); }
                 continue;
             }
             if(c=='R'||c==' ')break;

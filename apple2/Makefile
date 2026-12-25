@@ -15,7 +15,7 @@ endif
 endif
 
 COMMON_SRC = w5100.c mapcore.c config.c auxcopy.s configio.s w5100io.s
-COMMON_DEPS = $(COMMON_SRC) config.h w5100.h mapcore.h dhgr.ld
+COMMON_DEPS = $(COMMON_SRC) config.h w5100.h mapcore.h dhgr.ld a2search.h
 
 .PHONY: all programs disk test clean
 all: disk
@@ -50,9 +50,9 @@ coretest: coretest.c mapcore.c mapcore.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -DA2_ROUTING -o $@ coretest.c mapcore.c
 nettest: nettest.c w5100.c config.c config.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -o $@ nettest.c config.c
-searchtest: searchtest.c retromap.c mapcore.c config.c mapcore.h config.h w5100.h
+searchtest: searchtest.c retromap.c mapcore.c config.c mapcore.h config.h w5100.h a2search.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -DA2_ROUTING -DA2_DIRECTIONS -o $@ searchtest.c mapcore.c config.c
-viewtest: viewtest.c retroview.c mapcore.c config.c config.h w5100.h mapcore.h
+viewtest: viewtest.c retroview.c mapcore.c config.c config.h w5100.h mapcore.h a2search.h
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wno-unused-function -DA2_VIEWER -o $@ viewtest.c mapcore.c config.c
 
 test: coretest nettest searchtest viewtest
