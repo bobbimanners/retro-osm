@@ -81,15 +81,15 @@
     20b6     20b6        0     1                 __after_main
     20b9     20b9        0     1         _fini = .
     20b9     20b9        1     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/crt0.o:(.fini_rts)
-    20ba     20ba       42     1         /tmp/auxcopy-4b5288.o:(.text)
+    20ba     20ba       42     1         /tmp/auxcopy-dbaef4.o:(.text)
     20ba     20ba        0     1                 copy_aux
-    20fc     20fc       5d     1         /tmp/configio-5302b5.o:(.text)
+    20fc     20fc       5d     1         /tmp/configio-e4aa6e.o:(.text)
     20fc     20fc        0     1                 config_read
     2135     2135        0     1                 cfg_ok
     2137     2137        0     1                 cfg_save
     214d     214d        0     1                 cfg_closed
     214e     214e        0     1                 cfg_done
-    2159     2159       33     1         /tmp/w5100io-7ab619.o:(.text)
+    2159     2159       33     1         /tmp/w5100io-1f043a.o:(.text)
     2159     2159        0     1                 wiz_set_slot
     2163     2163        0     1                 wiz_get_mode
     216a     216a        0     1                 wiz_set_mode
@@ -178,79 +178,79 @@
     351c     351c        0     1         __init_array_end = .
     351c     351c        0     1         __fini_array_start = .
     351c     351c        0     1         __fini_array_end = .
-    351c     351c      967     1 .rodata
+    351c     351c      971     1 .rodata
     351c     351c        7     1         /opt/llvm-mos/bin/../mos-platform/apple2/lib/libcrt0.a(_Exit.S.obj):(.rodata.quit_params)
     351c     351c        0     1                 quit_params
     3523     3523       34     1         RETROMAP.SYSTEM.lto.o:(.rodata.main)
     3557     3557       26     1         RETROMAP.SYSTEM.lto.o:(.rodata.glyph)
     357d     357d       14     1         RETROMAP.SYSTEM.lto.o:(.rodata.map_render)
-    3591     3591      7e8     1         <internal>:(.rodata.str1.1)
-    3d79     3d79        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.broadcast)
-    3d79     3d79        4     1                 broadcast
-    3d7d     3d7d       fc     1         RETROMAP.SYSTEM.lto.o:(.rodata.letters)
-    3d7d     3d7d       fc     1                 letters
-    3e79     3e79        3     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph)
-    3e7c     3e7c        7     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph.1)
-    3e83     3e83       36     1 .data
-    3e83     3e83        0     1         __data_start = .
-    3e83     3e83       1e     1         /tmp/configio-5302b5.o:(.data)
-    3e83     3e83        0     1                 config_stage
-    3e84     3e84        0     1                 cfg_name
-    3e91     3e91        0     1                 cfg_open
-    3e97     3e97        0     1                 cfg_read
-    3e9f     3e9f        0     1                 cfg_close
-    3ea1     3ea1        1     1         /tmp/w5100io-7ab619.o:(.data)
-    3ea1     3ea1        0     1                 wiz_index
-    3ea2     3ea2        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
-    3ea2     3ea2        2     1                 visible
-    3ea4     3ea4        1     1         RETROMAP.SYSTEM.lto.o:(.data.labels)
-    3ea4     3ea4        1     1                 labels
-    3ea5     3ea5        2     1         RETROMAP.SYSTEM.lto.o:(.data.local_port)
-    3ea5     3ea5        2     1                 local_port
-    3ea7     3ea7       12     1         RETROMAP.SYSTEM.lto.o:(.data.config_load.msg)
-    3ea7     3ea7       12     1                 config_load.msg
-    3eb9     3eb9        0     1         __data_end = .
-    3eb9     3eb9        0     1 __data_load_start = LOADADDR(.data)
-    3eb9     3eb9        0     1 __data_size = SIZEOF(.data)
-    3eb9     3eb9       98     1 .bss
-    3eb9     3eb9        0     1         __bss_start = .
-    3eb9     3eb9        2     1         RETROMAP.SYSTEM.lto.o:(.bss.rxlen)
-    3eb9     3eb9        2     1                 rxlen
-    3ebb     3ebb        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_error)
-    3ebb     3ebb        2     1                 map_error
-    3ebd     3ebd        4     1         RETROMAP.SYSTEM.lto.o:(.bss.origin_lat)
-    3ebd     3ebd        4     1                 origin_lat
-    3ec1     3ec1        4     1         RETROMAP.SYSTEM.lto.o:(.bss.origin_lon)
-    3ec1     3ec1        4     1                 origin_lon
-    3ec5     3ec5        4     1         RETROMAP.SYSTEM.lto.o:(.bss.route_id)
-    3ec5     3ec5        4     1                 route_id
-    3ec9     3ec9        4     1         RETROMAP.SYSTEM.lto.o:(.bss.turn_count)
-    3ec9     3ec9        4     1                 turn_count
-    3ecd     3ecd        4     1         RETROMAP.SYSTEM.lto.o:(.bss.turn_index)
-    3ecd     3ecd        4     1                 turn_index
-    3ed1     3ed1        2     1         RETROMAP.SYSTEM.lto.o:(.bss.net_error)
-    3ed1     3ed1        2     1                 net_error
-    3ed3     3ed3        1     1         RETROMAP.SYSTEM.lto.o:(.bss.net_sr)
-    3ed3     3ed3        1     1                 net_sr
-    3ed4     3ed4        1     1         RETROMAP.SYSTEM.lto.o:(.bss.net_ir)
-    3ed4     3ed4        1     1                 net_ir
-    3ed5     3ed5        4     1         RETROMAP.SYSTEM.lto.o:(.bss.offered)
-    3ed5     3ed5        4     1                 offered
-    3ed9     3ed9        4     1         RETROMAP.SYSTEM.lto.o:(.bss.server)
-    3ed9     3ed9        4     1                 server
-    3edd     3edd        2     1         RETROMAP.SYSTEM.lto.o:(.bss.remaining)
-    3edd     3edd        2     1                 remaining
-    3edf     3edf        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_labels)
-    3edf     3edf        2     1                 map_labels
-    3ee1     3ee1        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_vertices)
-    3ee1     3ee1        2     1                 map_vertices
-    3ee3     3ee3        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_lines)
-    3ee3     3ee3        2     1                 map_lines
-    3ee5     3ee5       6a     1         RETROMAP.SYSTEM.lto.o:(.bss.cfg)
-    3ee5     3ee5       6a     1                 cfg
-    3f4f     3f4f        2     1         RETROMAP.SYSTEM.lto.o:(.bss.config_error)
-    3f4f     3f4f        2     1                 config_error
-    3f51     3f51        0     1         __bss_end = .
+    3591     3591      7f2     1         <internal>:(.rodata.str1.1)
+    3d83     3d83        4     1         RETROMAP.SYSTEM.lto.o:(.rodata.broadcast)
+    3d83     3d83        4     1                 broadcast
+    3d87     3d87       fc     1         RETROMAP.SYSTEM.lto.o:(.rodata.letters)
+    3d87     3d87       fc     1                 letters
+    3e83     3e83        3     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph)
+    3e86     3e86        7     1         RETROMAP.SYSTEM.lto.o:(.rodata..Lswitch.table.glyph.1)
+    3e8d     3e8d       36     1 .data
+    3e8d     3e8d        0     1         __data_start = .
+    3e8d     3e8d       1e     1         /tmp/configio-e4aa6e.o:(.data)
+    3e8d     3e8d        0     1                 config_stage
+    3e8e     3e8e        0     1                 cfg_name
+    3e9b     3e9b        0     1                 cfg_open
+    3ea1     3ea1        0     1                 cfg_read
+    3ea9     3ea9        0     1                 cfg_close
+    3eab     3eab        1     1         /tmp/w5100io-1f043a.o:(.data)
+    3eab     3eab        0     1                 wiz_index
+    3eac     3eac        2     1         RETROMAP.SYSTEM.lto.o:(.data.visible)
+    3eac     3eac        2     1                 visible
+    3eae     3eae        1     1         RETROMAP.SYSTEM.lto.o:(.data.labels)
+    3eae     3eae        1     1                 labels
+    3eaf     3eaf        2     1         RETROMAP.SYSTEM.lto.o:(.data.local_port)
+    3eaf     3eaf        2     1                 local_port
+    3eb1     3eb1       12     1         RETROMAP.SYSTEM.lto.o:(.data.config_load.msg)
+    3eb1     3eb1       12     1                 config_load.msg
+    3ec3     3ec3        0     1         __data_end = .
+    3ec3     3ec3        0     1 __data_load_start = LOADADDR(.data)
+    3ec3     3ec3        0     1 __data_size = SIZEOF(.data)
+    3ec3     3ec3       98     1 .bss
+    3ec3     3ec3        0     1         __bss_start = .
+    3ec3     3ec3        2     1         RETROMAP.SYSTEM.lto.o:(.bss.rxlen)
+    3ec3     3ec3        2     1                 rxlen
+    3ec5     3ec5        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_error)
+    3ec5     3ec5        2     1                 map_error
+    3ec7     3ec7        4     1         RETROMAP.SYSTEM.lto.o:(.bss.origin_lat)
+    3ec7     3ec7        4     1                 origin_lat
+    3ecb     3ecb        4     1         RETROMAP.SYSTEM.lto.o:(.bss.origin_lon)
+    3ecb     3ecb        4     1                 origin_lon
+    3ecf     3ecf        4     1         RETROMAP.SYSTEM.lto.o:(.bss.route_id)
+    3ecf     3ecf        4     1                 route_id
+    3ed3     3ed3        4     1         RETROMAP.SYSTEM.lto.o:(.bss.turn_count)
+    3ed3     3ed3        4     1                 turn_count
+    3ed7     3ed7        4     1         RETROMAP.SYSTEM.lto.o:(.bss.turn_index)
+    3ed7     3ed7        4     1                 turn_index
+    3edb     3edb        2     1         RETROMAP.SYSTEM.lto.o:(.bss.net_error)
+    3edb     3edb        2     1                 net_error
+    3edd     3edd        1     1         RETROMAP.SYSTEM.lto.o:(.bss.net_sr)
+    3edd     3edd        1     1                 net_sr
+    3ede     3ede        1     1         RETROMAP.SYSTEM.lto.o:(.bss.net_ir)
+    3ede     3ede        1     1                 net_ir
+    3edf     3edf        4     1         RETROMAP.SYSTEM.lto.o:(.bss.offered)
+    3edf     3edf        4     1                 offered
+    3ee3     3ee3        4     1         RETROMAP.SYSTEM.lto.o:(.bss.server)
+    3ee3     3ee3        4     1                 server
+    3ee7     3ee7        2     1         RETROMAP.SYSTEM.lto.o:(.bss.remaining)
+    3ee7     3ee7        2     1                 remaining
+    3ee9     3ee9        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_labels)
+    3ee9     3ee9        2     1                 map_labels
+    3eeb     3eeb        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_vertices)
+    3eeb     3eeb        2     1                 map_vertices
+    3eed     3eed        2     1         RETROMAP.SYSTEM.lto.o:(.bss.map_lines)
+    3eed     3eed        2     1                 map_lines
+    3eef     3eef       6a     1         RETROMAP.SYSTEM.lto.o:(.bss.cfg)
+    3eef     3eef       6a     1                 cfg
+    3f59     3f59        2     1         RETROMAP.SYSTEM.lto.o:(.bss.config_error)
+    3f59     3f59        2     1                 config_error
+    3f5b     3f5b        0     1         __bss_end = .
      800      800     1600     1 .shadowlow
      800      800     1600     1         RETROMAP.SYSTEM.lto.o:(.shadowlow)
      800      800     1600     1                 shadow_low
@@ -262,8 +262,8 @@
     4000     4000     2a00  8192 .dhgr
     4000     4000     2a00  8192         RETROMAP.SYSTEM.lto.o:(.dhgr)
     4000     4000     2a00     1                 screens
-    6a00     6a00     44bd     1 .hightext
-    6a00     6a00     44bd     1         RETROMAP.SYSTEM.lto.o:(.hightext)
+    6a00     6a00     44f2     1 .hightext
+    6a00     6a00     44f2     1         RETROMAP.SYSTEM.lto.o:(.hightext)
     6a00     6a00      19c     1                 net_diag
     6b9c     6b9c      4e0     1                 fetch
     707c     707c      579     1                 search
@@ -283,30 +283,30 @@
     8d39     8d39       d0     1                 skip_name
     8e09     8e09       2b     1                 net_close
     8e34     8e34       5c     1                 command
-    8e90     8e90      224     1                 net_read
-    90b4     90b4       84     1                 stable16
-    9138     9138      245     1                 net_send
-    937d     937d       d9     1                 wait_status
-    9456     9456       f9     1                 dhcp_packet
-    954f     954f      3c2     1                 dhcp_reply
-    9911     9911       af     1                 net_open
-    99c0     99c0      a94     1                 map_render
-    a454     a454      10e     1                 ip_parse
-    a562     a562       17     1                 digit
-    a579     a579      234     1                 config_parse
-    a7ad     a7ad       68     1                 trim
-    a815     a815      4d0     1                 field
-    ace5     ace5       37     1                 num
-    ad1c     ad1c       dd     1                 mac_parse
-    adf9     adf9       4c     1                 hex
-    ae45     ae45       78     1                 config_load
-    aebd     aebd        0     1 __bss_size = SIZEOF(.bss)
-    aebd     aebd        9     1 .noinit
-    aebd     aebd        9     1         RETROMAP.SYSTEM.lto.o:(.noinit..Lstatic_stack)
-    aec6     aec6        0     1         __heap_start = ALIGN(., 2)
-    aec6     aec6        0     1 
-    aec6     aec6        0     1 
-    aec6     aec6        0     1 __stack = 0xbf00
+    8e90     8e90      259     1                 net_read
+    90e9     90e9       84     1                 stable16
+    916d     916d      245     1                 net_send
+    93b2     93b2       d9     1                 wait_status
+    948b     948b       f9     1                 dhcp_packet
+    9584     9584      3c2     1                 dhcp_reply
+    9946     9946       af     1                 net_open
+    99f5     99f5      a94     1                 map_render
+    a489     a489      10e     1                 ip_parse
+    a597     a597       17     1                 digit
+    a5ae     a5ae      234     1                 config_parse
+    a7e2     a7e2       68     1                 trim
+    a84a     a84a      4d0     1                 field
+    ad1a     ad1a       37     1                 num
+    ad51     ad51       dd     1                 mac_parse
+    ae2e     ae2e       4c     1                 hex
+    ae7a     ae7a       78     1                 config_load
+    aef2     aef2        0     1 __bss_size = SIZEOF(.bss)
+    aef2     aef2        9     1 .noinit
+    aef2     aef2        9     1         RETROMAP.SYSTEM.lto.o:(.noinit..Lstatic_stack)
+    aefb     aefb        0     1         __heap_start = ALIGN(., 2)
+    aefb     aefb        0     1 
+    aefb     aefb        0     1 
+    aefb     aefb        0     1 __stack = 0xbf00
        0        0       cc     1 .comment
        0        0       cc     1         <internal>:(.comment)
        0        0       1e     1 .llvm_sympart

@@ -15,7 +15,7 @@ from pathlib import Path
 R=6378137.0
 SCHEMA=1
 # Tiny buildings stay local; tall structures build the skyline.
-BANDS=((0,30,2000),(30,80,6000),(80,150,20000),(150,1001,40000))
+BANDS=((0,30,10000),(30,80,12000),(80,150,20000),(150,1001,40000))
 ROOF,LIGHT,MID,DARK,CONCRETE,GLASS,MAST=range(15,22)
 CN_LAT,CN_LON=43.64256,-79.38709
 

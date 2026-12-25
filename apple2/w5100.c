@@ -173,12 +173,19 @@ __attribute__((section(".hightext"),noinline)) int net_send(const uint8_t *p,uin
 __attribute__((section(".hightext"),noinline)) uint16_t net_read(uint8_t *p,uint16_t capacity)
 {
     uint16_t count=POLLS,n,ptr,offset,part,left,i;
-    uint8_t rounds=4;
+    uint8_t rounds=4,status;
     do {
+        if(abort_requested()) { net_error="CANCELLED"; return 0; }
+        /* Read state before RX size: a final data segment and FIN can
+         * arrive between those two register reads. CLOSE_WAIT ($1C)
+         * is a half-closed TCP socket, not loss of buffered data. */
+        status=rd(SR);
         n=stable16(RX_SIZE);
+        if(!n && status==0x1c)n=stable16(RX_SIZE);
         if(n) break;
-        if((rd(SR)!=0x17 && rd(SR)!=0x22) || rd(IR)&8 || abort_requested()) {
-            net_error="TCP CLOSED OR CANCELLED"; return 0;
+        if(rd(IR)&8) { net_error="TCP TIMEOUT"; return 0; }
+        if(status!=0x17 && status!=0x22) {
+            net_error="TCP CLOSED BEFORE END OF RESPONSE"; return 0;
         }
         if(!--count) { if(!--rounds)break; count=POLLS; }
     } while(1);
