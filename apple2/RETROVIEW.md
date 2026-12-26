@@ -56,3 +56,11 @@ detail settings. Search also works from a scenery error screen.
 The viewer and map now share the same A2FIND text UI. Your existing
 offline geocoder (--geocode-cache) or explicitly configured Nominatim
 provider works unchanged. No server update or reindex is required.
+
+## Progressive redraw
+
+After the server's scene header arrives, RetroView clears both DHGR
+banks and switches to graphics mode before drawing the line stream.
+Main-bank pixels appear immediately; the auxiliary shadow is copied
+every 64 lines, then once at completion with the status display.
+Escape still cancels the draw and returns to the text error screen.

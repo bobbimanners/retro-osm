@@ -10,10 +10,12 @@
 static uint8_t test_memory[65536];
 #define IO(a) test_memory[(uint16_t)(a)]
 extern uint8_t test_key(void);
+extern void test_switch(uint16_t a);
+#define SW(a) test_switch(a)
 #else
 #define IO(a) (*(volatile uint8_t *)(uintptr_t)(a))
-#endif
 #define SW(a) (IO(a)=0)
+#endif
 extern void copy_aux(void);
 static int32_t latitude,longitude,span,altitude,heading,pitch,quality,step,ground,line_budget=1200;
 static int32_t forward,right;
@@ -145,7 +147,7 @@ static __attribute__((noinline)) int read_header(void)
  * Read exactly one 7-byte record, then run the local Bresenham renderer. */
 static HIGH int render_lines(uint16_t count)
 {
-    uint8_t i,b[7];
+    uint8_t i,b[7],batch=0;
     uint16_t x0,x1;
     int c;
     while(count--) {
@@ -161,6 +163,9 @@ static HIGH int render_lines(uint16_t count)
             view_error="INVALID LINE";return 0;
         }
         gfx_line(x0,b[3],x1,b[6],b[0]);
+        /* Main DHGR is already live. Keep its auxiliary half in step
+         * without the cost of an 8 KiB bank copy after every line. */
+        if(++batch==64 && count) { copy_aux();batch=0; }
     }
     return 1;
 }
@@ -197,8 +202,10 @@ static HIGH int fetch(void)
     if(!read_header()) { view_error=net_error?net_error:"BAD HEADER";goto bad; }
     if(strncmp(header,"A2VIEWOK ",9)) { view_error=header;goto bad; }
     if(!parse_reply(r))goto bad;
-    textline(4,"DRAWING LINES... ESC CANCELS");
+    /* Clear both displayed banks before showing the new scene. */
     gfx_clear();
+    copy_aux();
+    graphics_mode();
     if(!render_lines((uint16_t)r[4]))goto bad;
     net_close();
     latitude=r[0];longitude=r[1];ground=r[2];dem=(uint8_t)r[3];
@@ -209,11 +216,10 @@ static HIGH int fetch(void)
     p=append(p," P ");p=number(p,pitch);
     p=append(p,dem?" DEM ":" FLAT ");p=number(p,drawn);append(p,"L ?");
     gfx_text(0,191,status);
-    textline(6,"COPYING AUX GRAPHICS...");
-    copy_aux();graphics_mode();
+    copy_aux();
     return 1;
 bad:
-    net_close();return 0;
+    text_mode();net_close();return 0;
 }
 /* A2FIND uses the map server's suggested map span on the wire.
  * Validate it using the map limits, but keep the viewer's current span. */
